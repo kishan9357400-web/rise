@@ -1,11 +1,10 @@
-{
-  "projectId": "rise-2b389",
-  "appId": "YOUR_RISE_2B389_WEB_APP_ID",
-  "apiKey": "YOUR_RISE_2B389_API_KEY",
-  "authDomain": "rise-2b389.firebaseapp.com",
-  "storageBucket": "rise-2b389.firebasestorage.app",
-  "messagingSenderId": "YOUR_RISE_2B389_SENDER_ID",
-  "measurementId": "",
-  "oAuthClientId": "YOUR_RISE_2B389_OAUTH_CLIENT_ID",
-  "recaptchaSiteKey": ""
-}
+// For Firebase JS SDK v7.20.0 and later, measurementId is optional
+const firebaseConfig = {
+  apiKey: "AIzaSyCF-uN0sT3up3BlbrG6Vp6nG7pFqS44fNQ",
+  authDomain: "rise-2b389.firebaseapp.com",
+  projectId: "rise-2b389",
+  storageBucket: "rise-2b389.firebasestorage.app",
+  messagingSenderId: "707651504300",
+  appId: "1:707651504300:web:c66adef3d93f317ca77709",
+  measurementId: "G-5KQEW4Q17V"
+};
