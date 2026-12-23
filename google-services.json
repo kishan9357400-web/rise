@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "707651504300",
+    "project_id": "rise-2b389",
+    "storage_bucket": "rise-2b389.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:707651504300:android:84b999f69f129bdaa77709",
+        "android_client_info": {
+          "package_name": "com.app.rise1795640139343"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "707651504300-n398amk3imrenprqtl4g2k3ru6torcn5.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.app.rise1795640139343",
+            "certificate_hash": "798865ccf22855433e2f58ada60725ac69012361"
+          }
+        },
+        {
+          "client_id": "707651504300-46u9inlcdep7db8133gq2u78s2tgt741.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDcIF8y8o7HAvtq2T-jrqKADPbk-uHgR70"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "707651504300-46u9inlcdep7db8133gq2u78s2tgt741.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
