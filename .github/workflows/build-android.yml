@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
     paths-ignore:
-      - ".github/**"
+      - '.github/**'
 
 jobs:
   build:
@@ -18,7 +18,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -33,7 +32,7 @@ jobs:
 
       - name: Init / Sync Capacitor Android
         run: |
-          npm install --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android 
+          npm install --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
           if [ ! -d "android" ]; then
             npx cap add android
           fi
@@ -44,9 +43,12 @@ jobs:
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
-    - name: Show SHA1 & SHA256
-      run: |
-        keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android | grep -E "SHA1|SHA256" || true
+
+      - name: Show SHA1 & SHA256
+        run: |
+          keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android -keypass android || true
+          cd android
+          ./gradlew signingReport
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
