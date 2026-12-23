@@ -1,20 +1,24 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
   ArrowRight,
   Calendar,
   CheckCircle2,
   Eye,
   EyeOff,
+  KeyRound,
+  Loader2,
   LogOut,
+  Mail,
   MailCheck,
   Moon,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Sun,
 } from 'lucide-react';
 import { authService } from '../services/authService';
-import { ANDROID_PACKAGE_NAME, GOOGLE_WEB_CLIENT_ID, firebaseConfig } from '../services/config';
 import { ThemeMode } from '../types/rise';
 import { calculateAgeFromDob } from './AgeVerificationScreen';
 import { RiseLogo } from './RiseLogo';
@@ -28,6 +32,38 @@ interface AuthScreenProps {
   onVerificationComplete?: () => void;
 }
 
+type AuthMode = 'login' | 'signup' | 'recovery';
+type SignUpStep = 'email' | 'otp' | 'password';
+
+function formatDobTyping(raw: string): string {
+  const digits = raw.replace(/\D/g, '').slice(0, 8);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 4) return `${digits.slice(0, 2)}/${digits.slice(2)}`;
+  return `${digits.slice(0, 2)}/${digits.slice(2, 4)}/${digits.slice(4)}`;
+}
+
+function isoToDdmmyyyy(iso: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return '';
+  const [y, m, d] = iso.split('-');
+  return `${d}/${m}/${y}`;
+}
+
+function parseDdmmyyyyToIso(ddmmyyyy: string): string | null {
+  const match = ddmmyyyy.trim().match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+  if (!match) return null;
+  const day = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  const year = parseInt(match[3], 10);
+  if (year < 1900) return null;
+  const dt = new Date(year, month - 1, day);
+  if (dt.getFullYear() !== year || dt.getMonth() !== month - 1 || dt.getDate() !== day) {
+    return null;
+  }
+  const today = new Date();
+  if (dt.getTime() > today.getTime()) return null;
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   theme,
   onToggleTheme,
@@ -36,151 +72,201 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   onRetryHydration,
   onVerificationComplete,
 }) => {
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
-  const [loginIdentifier, setLoginIdentifier] = useState('');
-  const [email, setEmail] = useState('');
-  const [username, setUsername] = useState('');
-  const [displayName, setDisplayName] = useState('');
-  const [password, setPassword] = useState('');
-  const [dateOfBirth, setDateOfBirth] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
+  const [mode, setMode] = useState<AuthMode>('login');
+  const [signupStep, setSignupStep] = useState<SignUpStep>('email');
+
+  // Login state
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
+
+  // Sign Up OTP flow state
+  const [signupEmail, setSignupEmail] = useState('');
+  const [otpCode, setOtpCode] = useState('');
+  const [verificationToken, setVerificationToken] = useState('');
+  const [previewOtpNotice, setPreviewOtpNotice] = useState<string | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(0);
+
+  // Sign Up Password, DOB & 18+ confirmation state (Step 3 after OTP verification)
+  const [signupPassword, setSignupPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showSignupPassword, setShowSignupPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [dobInput, setDobInput] = useState('');
+  const [isAgeConfirmed, setIsAgeConfirmed] = useState(false);
+
+  // Recovery ("Forgot password / resend OTP") state
+  const [recoveryEmail, setRecoveryEmail] = useState('');
+
+  // Shared UI status state
   const [error, setError] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const calculatedAge = dateOfBirth ? calculateAgeFromDob(dateOfBirth) : null;
-  const isUnder18 = calculatedAge !== null && calculatedAge < 18;
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldown]);
 
-  const [isGoogleSigningIn, setIsGoogleSigningIn] = useState(false);
-  const [showConfigHelp, setShowConfigHelp] = useState(false);
-  const [canOfferRedirectRetry, setCanOfferRedirectRetry] = useState(false);
-
-  const isInIframe = (() => {
-    try {
-      return typeof window !== 'undefined' && window.self !== window.top;
-    } catch {
-      return true;
-    }
-  })();
-
-  const handleGoogleError = (err: unknown) => {
+  const clearFeedback = () => {
+    setError('');
     setStatusMessage('');
-    const msg = err instanceof Error ? err.message : String(err || 'Unable to sign in with Google.');
-    setError(msg);
-    const shouldShowHelp =
-      msg.includes('DEVELOPER_ERROR') ||
-      msg.includes('Configuration Mismatch') ||
-      msg.includes('auth/unauthorized-domain') ||
-      msg.includes('auth/operation-not-supported-in-this-environment') ||
-      msg.includes('auth/popup-blocked') ||
-      msg.includes('auth/popup-timeout') ||
-      msg.includes('auth/timeout') ||
-      msg.includes('auth/redirect-timeout');
-    setShowConfigHelp(shouldShowHelp);
-    setCanOfferRedirectRetry(
-      !isInIframe &&
-        (msg.includes('auth/popup-blocked') ||
-          msg.includes('auth/popup-timeout') ||
-          msg.includes('auth/cancelled-popup-request'))
-    );
   };
 
-  // Initialize Google Identity Services (GIS) on mount and listen for any redirect errors
-  useEffect(() => {
-    const cleanupGsi = authService.initializeGoogleIdentityServices(
-      (_user) => {
-        setError('');
-        setStatusMessage('Google Sign-In verified! Loading your Rise account...');
-      },
-      (err) => {
-        console.warn('[Rise Auth GSI notice]', err.message);
-      }
-    );
+  const switchToMode = (nextMode: AuthMode) => {
+    clearFeedback();
+    setMode(nextMode);
+    if (nextMode === 'recovery') {
+      setRecoveryEmail((prev) => prev || loginEmail || signupEmail);
+    }
+  };
 
-    const unsubscribeRedirectErr = authService.subscribeRedirectError((redirectErr) => {
-      if (redirectErr) {
-        handleGoogleError(new Error(redirectErr));
-      }
-    });
+  const resetSignUpFlow = () => {
+    setSignupStep('email');
+    setOtpCode('');
+    setVerificationToken('');
+    setPreviewOtpNotice(null);
+    setResendCooldown(0);
+    setSignupPassword('');
+    setConfirmPassword('');
+    setDobInput('');
+    setIsAgeConfirmed(false);
+  };
 
-    return () => {
-      cleanupGsi();
-      unsubscribeRedirectErr();
-    };
-  }, []);
-
-  const handleGoogleSignIn = async (useRedirectOnly = false) => {
-    if (isGoogleSigningIn || isSubmitting) return;
-    setError('');
-    setShowConfigHelp(false);
-    setCanOfferRedirectRetry(false);
-    setStatusMessage(
-      useRedirectOnly ? 'Redirecting to Google account picker...' : 'Opening Google account picker...'
-    );
-    setIsGoogleSigningIn(true);
+  const handleLoginSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearFeedback();
     setIsSubmitting(true);
-
     try {
-      const result = useRedirectOnly
-        ? await authService.loginWithGoogleRedirect()
-        : await authService.loginWithGoogle();
-
-      if (result.status === 'redirecting') {
-        setStatusMessage('Redirecting to Google account picker...');
-      } else {
-        setStatusMessage('Google Sign-In verified! Checking profile status...');
-      }
-    } catch (err: unknown) {
-      handleGoogleError(err);
+      await authService.loginWithEmail(loginEmail, loginPassword);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sign in.');
     } finally {
-      setIsGoogleSigningIn(false);
       setIsSubmitting(false);
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-    setStatusMessage('');
+  const handleSendOtp = async (targetEmail: string, fromRecovery = false) => {
+    clearFeedback();
+    const cleanedEmail = targetEmail.trim().toLowerCase();
+    setIsSubmitting(true);
+    try {
+      const res = await authService.sendEmailOtp(cleanedEmail);
+      setSignupEmail(res.email);
+      setOtpCode('');
+      setVerificationToken('');
+      setResendCooldown(res.cooldownSeconds || 30);
+      setPreviewOtpNotice(res.deliveryMode === 'preview' && res.previewCode ? res.previewCode : null);
+      setMode('signup');
+      setSignupStep('otp');
+      setStatusMessage(
+        res.deliveryMode === 'preview'
+          ? `Verification code generated for ${res.email}.`
+          : `We sent a 6-digit verification code to ${res.email}.`
+      );
+      if (fromRecovery) {
+        setRecoveryEmail(res.email);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send verification code.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
 
-    if (mode === 'signup') {
-      if (!dateOfBirth) {
-        setError('Please enter your Date of Birth. Rise requires 18+ age verification.');
-        return;
-      }
-      const age = calculateAgeFromDob(dateOfBirth);
-      if (age === null || age < 18) {
-        setError('18+ Only: You must be at least 18 years old to create an account on Rise.');
-        return;
-      }
+  const handleVerifyOtpSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearFeedback();
+    setIsSubmitting(true);
+    try {
+      const res = await authService.verifyEmailOtp(signupEmail, otpCode);
+      setVerificationToken(res.verificationToken);
+      setPreviewOtpNotice(null);
+      setSignupStep('password');
+      setStatusMessage('Email verified! Set your password and confirm 18+ eligibility to finish.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to verify OTP code.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const dobIso = parseDdmmyyyyToIso(dobInput);
+  const calculatedAge = dobIso ? calculateAgeFromDob(dobIso) : null;
+  const isDobComplete = dobInput.length === 10;
+  const isDobInvalid = isDobComplete && !dobIso;
+  const isUnder18 = calculatedAge !== null && calculatedAge < 18;
+  const isAgeValid = calculatedAge !== null && calculatedAge >= 18;
+
+  const handleCreateAccountSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearFeedback();
+
+    if (signupPassword.length < 6) {
+      setError('Password must be at least 6 characters long.');
+      return;
+    }
+    if (signupPassword !== confirmPassword) {
+      setError('Passwords do not match. Please enter the same password twice.');
+      return;
+    }
+    if (!dobIso) {
+      setError('Please enter a valid Date of Birth in DD/MM/YYYY format.');
+      return;
+    }
+    if (calculatedAge === null || calculatedAge < 18) {
+      setError('18+ Only: You must be at least 18 years old to create a Rise account.');
+      return;
+    }
+    if (!isAgeConfirmed) {
+      setError('Please confirm that you are 18+ and agree to the Terms & Privacy Policy.');
+      return;
     }
 
     setIsSubmitting(true);
-
     try {
-      if (mode === 'login') {
-        await authService.loginWithEmail(loginIdentifier, password);
-      } else {
-        await authService.signUpWithEmail({
-          email,
-          username,
-          displayName,
-          password,
-          dateOfBirth,
-          isAgeVerified: true,
-        });
-        setStatusMessage('Account created! Check your inbox to verify your email.');
-      }
+      await authService.createAccountAfterOtp({
+        email: signupEmail,
+        password: signupPassword,
+        confirmPassword,
+        dateOfBirth: dobIso,
+        isAgeConfirmed,
+        verificationToken,
+      });
+      setStatusMessage('Account created! Preparing your profile setup...');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Authentication failed.');
+      const msg = err instanceof Error ? err.message : 'Unable to create your Rise account.';
+      setError(msg);
+      if (msg.toLowerCase().includes('expired') || msg.toLowerCase().includes('verification')) {
+        setSignupStep('email');
+        setVerificationToken('');
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSendPasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearFeedback();
+    setIsSubmitting(true);
+    try {
+      await authService.sendPasswordReset(recoveryEmail);
+      setStatusMessage(
+        `Password reset link sent to ${recoveryEmail.trim().toLowerCase()}. Check your inbox and spam folder.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to send password reset email.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
   const handleCheckVerification = async () => {
-    setError('');
-    setStatusMessage('');
+    clearFeedback();
     setIsSubmitting(true);
     try {
       const verified = await authService.refreshVerificationState();
@@ -197,8 +283,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   };
 
   const handleResendVerification = async () => {
-    setError('');
-    setStatusMessage('');
+    clearFeedback();
     setIsSubmitting(true);
     try {
       await authService.resendVerificationEmail();
@@ -209,6 +294,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setIsSubmitting(false);
     }
   };
+
+  const passwordValid = signupPassword.length >= 6;
+  const passwordsMatch = signupPassword.length > 0 && signupPassword === confirmPassword;
+  const canSubmitNewAccount =
+    passwordValid && passwordsMatch && isAgeValid && isAgeConfirmed && !isSubmitting;
+  const maxDateIso = new Date().toISOString().split('T')[0];
 
   return (
     <div className="min-h-screen bg-zinc-50 dark:bg-zinc-950 text-zinc-950 dark:text-zinc-50 flex flex-col justify-between px-4 py-6 sm:px-6 lg:px-8 transition-colors">
@@ -248,7 +339,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 Stories, reels, and frames built for creators.
               </h2>
               <p className="text-sm text-zinc-300 mt-2">
-                Claim your unique @username, share reels and stories, and connect with creators privately.
+                Verify your Gmail with a one-time code, claim your unique @username, and share with creators privately.
               </p>
             </div>
           </div>
@@ -352,321 +443,572 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 </h1>
                 <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
                   {mode === 'login'
-                    ? 'Sign in with your @username and password'
-                    : 'Create your Rise account and claim your @username'}
+                    ? 'Sign in with your Gmail / email and password'
+                    : mode === 'recovery'
+                      ? 'Reset your password or resend your verification code'
+                      : signupStep === 'email'
+                        ? 'Enter your Gmail / email to receive a verification code'
+                        : signupStep === 'otp'
+                          ? 'Enter the 6-digit OTP sent to your email'
+                          : 'Set your password and confirm 18+ eligibility'}
                 </p>
               </div>
 
-              {/* Primary Google Sign-In */}
-              <button
-                type="button"
-                onClick={() => void handleGoogleSignIn(false)}
-                disabled={isSubmitting || isGoogleSigningIn}
-                className="w-full h-11 rounded-xl bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60"
-              >
-                {isGoogleSigningIn ? (
-                  <>
-                    <RefreshCw className="w-4 h-4 animate-spin text-red-500" />
-                    <span>Connecting to Google...</span>
-                  </>
-                ) : (
-                  <>
-                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        fill="#EA4335"
-                        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                      />
-                      <path
-                        fill="#4285F4"
-                        d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.84z"
-                      />
-                      <path
-                        fill="#FBBC05"
-                        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z"
-                      />
-                      <path
-                        fill="#34A853"
-                        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.88-3.02c-.98.66-2.23 1.06-3.4 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                      />
-                    </svg>
-                    <span>Continue with Google</span>
-                  </>
-                )}
-              </button>
-
-              <div className="my-5 flex items-center gap-3">
-                <div className="h-px flex-1 bg-zinc-200 dark:bg-zinc-800" />
-                <span className="text-xs font-medium text-zinc-400">
-                  {mode === 'login' ? 'or with username' : 'or sign up'}
-                </span>
-                <div className="h-px flex-1 bg-zinc-200 dark:bg-zinc-800" />
-              </div>
-
-              {/* Mode Segmented Toggle */}
-              <div className="grid grid-cols-2 p-1 bg-zinc-100 dark:bg-zinc-950 rounded-xl mb-4 border border-zinc-200/70 dark:border-zinc-800">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('login');
-                    setError('');
-                    setStatusMessage('');
-                  }}
-                  className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                    mode === 'login'
-                      ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-sm'
-                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                  }`}
-                >
-                  Log In
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('signup');
-                    setError('');
-                    setStatusMessage('');
-                  }}
-                  className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                    mode === 'signup'
-                      ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-sm'
-                      : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
-                  }`}
-                >
-                  Sign Up
-                </button>
-              </div>
+              {/* Mode Segmented Toggle (Log In / Sign Up) */}
+              {mode !== 'recovery' && (
+                <div className="grid grid-cols-2 p-1 bg-zinc-100 dark:bg-zinc-950 rounded-xl mb-5 border border-zinc-200/70 dark:border-zinc-800">
+                  <button
+                    type="button"
+                    onClick={() => switchToMode('login')}
+                    className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                      mode === 'login'
+                        ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-sm'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    Log In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => switchToMode('signup')}
+                    className={`min-h-[38px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                      mode === 'signup'
+                        ? 'bg-white dark:bg-zinc-800 text-zinc-950 dark:text-white shadow-sm'
+                        : 'text-zinc-500 dark:text-zinc-400 hover:text-zinc-900 dark:hover:text-zinc-200'
+                    }`}
+                  >
+                    Sign Up
+                  </button>
+                </div>
+              )}
 
               {error && (
                 <div
                   role="alert"
-                  className="mb-4 px-3.5 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs leading-relaxed"
+                  className="mb-4 px-3.5 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs leading-relaxed flex items-start gap-2"
                 >
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                    <div className="space-y-1.5 min-w-0 flex-1">
-                      <p className="font-medium break-words">{error}</p>
-                      {canOfferRedirectRetry && (
-                        <button
-                          type="button"
-                          onClick={() => void handleGoogleSignIn(true)}
-                          disabled={isSubmitting || isGoogleSigningIn}
-                          className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                        >
-                          <RefreshCw className="w-3 h-3" />
-                          <span>Try Redirect Sign-In Instead</span>
-                        </button>
-                      )}
-                      {(error.includes('DEVELOPER_ERROR') || showConfigHelp) && (
-                        <div className="mt-2 pt-2 border-t border-red-200 dark:border-red-800 text-[11px] text-zinc-700 dark:text-zinc-300 space-y-1">
-                          <p className="font-semibold text-red-600 dark:text-red-400">
-                            Firebase / Google Cloud Verification Checklist:
-                          </p>
-                          <p className="break-all">
-                            Origin:{' '}
-                            <code className="font-mono font-semibold">
-                              {typeof window !== 'undefined' ? window.location.hostname : 'unknown'}
-                            </code>
-                          </p>
-                          <p className="break-all">
-                            Project / Auth:{' '}
-                            <code className="font-mono font-semibold">
-                              {firebaseConfig.projectId} / {firebaseConfig.authDomain}
-                            </code>
-                          </p>
-                          <p className="break-all">
-                            Android App: <code className="font-mono font-semibold">{ANDROID_PACKAGE_NAME}</code>
-                          </p>
-                          <p className="break-all">
-                            Web Client ID:{' '}
-                            <code className="font-mono text-[10px]">{GOOGLE_WEB_CLIENT_ID}</code>
-                          </p>
-                          <p className="text-[10px] text-zinc-500 dark:text-zinc-400">
-                            Check Firebase Console &rarr; Authentication &rarr; Sign-in method (Google enabled) &amp; Authorized domains, and add release SHA-1 / SHA-256 for Android builds.
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  </div>
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <p className="font-medium break-words">{error}</p>
                 </div>
               )}
 
               {statusMessage && (
-                <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 text-xs">
+                <div className="mb-4 px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-emerald-700 dark:text-emerald-300 text-xs leading-relaxed">
                   {statusMessage}
                 </div>
               )}
 
-              <form onSubmit={handleSubmit} className="space-y-3">
-                {mode === 'login' ? (
+              {previewOtpNotice && mode === 'signup' && signupStep === 'otp' && (
+                <div className="mb-4 px-3.5 py-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/80 text-amber-800 dark:text-amber-200 text-xs space-y-1">
+                  <p className="font-semibold">
+                    Preview Verification Code:{' '}
+                    <span className="font-mono tracking-widest text-sm font-bold text-amber-950 dark:text-amber-100">
+                      {previewOtpNotice}
+                    </span>
+                  </p>
+                  <p className="text-[11px] opacity-90">
+                    Configure <code className="font-mono">SMTP_USER</code> / <code className="font-mono">SMTP_PASS</code> or <code className="font-mono">RESEND_API_KEY</code> in server secrets to deliver real emails to Gmail inboxes.
+                  </p>
+                </div>
+              )}
+
+              {/* LOG IN VIEW */}
+              {mode === 'login' && (
+                <form onSubmit={handleLoginSubmit} className="space-y-3.5">
                   <div>
                     <label
-                      htmlFor="login-username"
+                      htmlFor="login-email"
                       className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
                     >
-                      Username
+                      Gmail / Email Address
                     </label>
-                    <input
-                      id="login-username"
-                      type="text"
-                      value={loginIdentifier}
-                      onChange={(e) => setLoginIdentifier(e.target.value)}
-                      placeholder="@username or email"
-                      autoComplete="username"
-                      className="w-full h-11 px-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600"
-                    />
-                  </div>
-                ) : (
-                  <>
-                    <div>
-                      <label
-                        htmlFor="signup-email"
-                        className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
-                      >
-                        Email address
-                      </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                       <input
-                        id="signup-email"
+                        id="login-email"
                         type="email"
-                        value={email}
-                        onChange={(e) => setEmail(e.target.value)}
-                        placeholder="you@domain.com"
+                        required
+                        value={loginEmail}
+                        onChange={(e) => setLoginEmail(e.target.value)}
+                        placeholder="you@gmail.com"
                         autoComplete="email"
-                        className="w-full h-11 px-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600"
+                        className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600"
                       />
-                      <p className="text-[11px] text-zinc-400 mt-1">
-                        Kept private for account security — never shown on your public profile.
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label
+                        htmlFor="login-password"
+                        className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+                      >
+                        Password
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => switchToMode('recovery')}
+                        className="text-xs font-medium text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                      >
+                        Forgot password?
+                      </button>
+                    </div>
+                    <div className="relative">
+                      <input
+                        id="login-password"
+                        type={showLoginPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        value={loginPassword}
+                        onChange={(e) => setLoginPassword(e.target.value)}
+                        placeholder="Enter your password"
+                        autoComplete="current-password"
+                        className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowLoginPassword((prev) => !prev)}
+                        aria-label={showLoginPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] flex items-center justify-center text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                      >
+                        {showLoginPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="w-full h-11 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.99] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {isSubmitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Signing in...</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Log In</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </>
+                    )}
+                  </button>
+                </form>
+              )}
+
+              {/* SIGN UP STEP 1: ONLY GMAIL / EMAIL */}
+              {mode === 'signup' && signupStep === 'email' && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleSendOtp(signupEmail);
+                  }}
+                  className="space-y-4"
+                >
+                  <div>
+                    <label
+                      htmlFor="signup-gmail"
+                      className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Gmail / Email Address
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="signup-gmail"
+                        type="email"
+                        required
+                        value={signupEmail}
+                        onChange={(e) => setSignupEmail(e.target.value)}
+                        placeholder="you@gmail.com"
+                        autoComplete="email"
+                        className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600"
+                      />
+                    </div>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1.5">
+                      We will send a 6-digit verification code to verify your email before creating your account.
+                    </p>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting || !signupEmail.trim()}
+                    className="w-full h-11 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.99] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {isSubmitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Sending Verification Code...</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Send Verification OTP</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </>
+                    )}
+                  </button>
+                </form>
+              )}
+
+              {/* SIGN UP STEP 2: OTP VERIFICATION */}
+              {mode === 'signup' && signupStep === 'otp' && (
+                <form onSubmit={handleVerifyOtpSubmit} className="space-y-4">
+                  <div className="px-3.5 py-2.5 rounded-xl bg-zinc-100 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[11px] text-zinc-500 dark:text-zinc-400">Verifying email</p>
+                      <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100 truncate">
+                        {signupEmail}
                       </p>
                     </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label
-                          htmlFor="signup-name"
-                          className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
-                        >
-                          Display name
-                        </label>
-                        <input
-                          id="signup-name"
-                          type="text"
-                          value={displayName}
-                          onChange={(e) => setDisplayName(e.target.value)}
-                          placeholder="Alex Rivera"
-                          className="w-full h-11 px-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600"
-                        />
-                      </div>
-                      <div>
-                        <label
-                          htmlFor="signup-username"
-                          className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
-                        >
-                          Username
-                        </label>
-                        <div className="relative">
-                          <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-semibold text-zinc-400 select-none">
-                            @
-                          </span>
-                          <input
-                            id="signup-username"
-                            type="text"
-                            value={username}
-                            onChange={(e) =>
-                              setUsername(e.target.value.toLowerCase().replace(/^@+/, ''))
-                            }
-                            placeholder="alex.frames"
-                            autoComplete="username"
-                            className="w-full h-11 pl-7 pr-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                    <p className="text-[11px] text-zinc-400 -mt-1">
-                      Username allows lowercase letters, numbers, underscore (_), and dot (.).
-                    </p>
-
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label
-                          htmlFor="signup-dob"
-                          className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
-                        >
-                          Date of Birth <span className="text-red-500">*</span>
-                        </label>
-                        <span className="text-[10px] font-bold uppercase tracking-wider text-red-600 dark:text-red-400">
-                          18+ Only
-                        </span>
-                      </div>
-                      <div className="relative">
-                        <Calendar className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                        <input
-                          id="signup-dob"
-                          type="date"
-                          value={dateOfBirth}
-                          max={new Date().toISOString().split('T')[0]}
-                          onChange={(e) => {
-                            setDateOfBirth(e.target.value);
-                            setError('');
-                          }}
-                          className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-950 dark:text-zinc-50 focus:outline-none focus:ring-2 focus:ring-red-600"
-                          required
-                        />
-                      </div>
-                      {isUnder18 ? (
-                        <p className="text-[11px] text-red-600 dark:text-red-400 font-semibold mt-1 flex items-center gap-1">
-                          <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
-                          <span>Must be 18+ to join ({calculatedAge} years old calculated).</span>
-                        </p>
-                      ) : calculatedAge !== null && calculatedAge >= 18 ? (
-                        <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mt-1 flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>Age verified: {calculatedAge} years old (eligible).</span>
-                        </p>
-                      ) : (
-                        <p className="text-[11px] text-zinc-400 mt-1">
-                          Mandatory age verification. Rise is an 18+ creator community.
-                        </p>
-                      )}
-                    </div>
-                  </>
-                )}
-
-                <div>
-                  <label
-                    htmlFor="auth-password"
-                    className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
-                  >
-                    Password
-                  </label>
-                  <div className="relative">
-                    <input
-                      id="auth-password"
-                      type={showPassword ? 'text' : 'password'}
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Minimum 6 characters"
-                      autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                      className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600"
-                    />
                     <button
                       type="button"
-                      onClick={() => setShowPassword((prev: boolean) => !prev)}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] flex items-center justify-center text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                      onClick={() => {
+                        clearFeedback();
+                        resetSignUpFlow();
+                      }}
+                      className="text-xs font-semibold text-red-600 dark:text-red-400 hover:underline shrink-0 cursor-pointer"
                     >
-                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      Change
                     </button>
                   </div>
-                </div>
 
-                <button
-                  type="submit"
-                  disabled={isSubmitting || (mode === 'signup' && (isUnder18 || !dateOfBirth))}
-                  className="w-full h-11 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.99] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  <span>{mode === 'login' ? 'Log In' : 'Create Account (18+)'}</span>
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </form>
+                  <div>
+                    <label
+                      htmlFor="signup-otp"
+                      className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      6-Digit Verification OTP
+                    </label>
+                    <input
+                      id="signup-otp"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      pattern="\d{6}"
+                      maxLength={6}
+                      required
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                      placeholder="000000"
+                      className="w-full h-12 px-4 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-center font-mono text-lg font-bold tracking-[0.45em] text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600"
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting || otpCode.length !== 6}
+                    className="w-full h-11 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.99] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {isSubmitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Verifying Code...</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Verify OTP &amp; Continue</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </>
+                    )}
+                  </button>
+
+                  <div className="flex items-center justify-between pt-1">
+                    <button
+                      type="button"
+                      disabled={isSubmitting || resendCooldown > 0}
+                      onClick={() => void handleSendOtp(signupEmail)}
+                      className="text-xs font-semibold text-red-600 dark:text-red-400 hover:underline disabled:opacity-50 disabled:no-underline cursor-pointer"
+                    >
+                      {resendCooldown > 0
+                        ? `Resend OTP in ${resendCooldown}s`
+                        : 'Resend OTP'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearFeedback();
+                        resetSignUpFlow();
+                      }}
+                      className="text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 cursor-pointer"
+                    >
+                      Use another email
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* SIGN UP STEP 3: PASSWORD, CONFIRM PASSWORD & 18+ CONFIRMATION */}
+              {mode === 'signup' && signupStep === 'password' && (
+                <form onSubmit={handleCreateAccountSubmit} className="space-y-3.5">
+                  <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/70 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <span className="text-xs font-semibold text-emerald-800 dark:text-emerald-200 truncate">
+                        {signupEmail}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 shrink-0">
+                      OTP Verified
+                    </span>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="signup-password"
+                      className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Password (minimum 6 characters)
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="signup-password"
+                        type={showSignupPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        value={signupPassword}
+                        onChange={(e) => setSignupPassword(e.target.value)}
+                        placeholder="At least 6 characters"
+                        autoComplete="new-password"
+                        className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSignupPassword((prev) => !prev)}
+                        aria-label={showSignupPassword ? 'Hide password' : 'Show password'}
+                        className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] flex items-center justify-center text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                      >
+                        {showSignupPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                    {signupPassword.length > 0 && !passwordValid && (
+                      <p className="text-[11px] text-red-600 dark:text-red-400 mt-1">
+                        Password must be at least 6 characters.
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="signup-confirm-password"
+                      className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Confirm Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="signup-confirm-password"
+                        type={showConfirmPassword ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Re-enter your password"
+                        autoComplete="new-password"
+                        className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowConfirmPassword((prev) => !prev)}
+                        aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                        className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] flex items-center justify-center text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                      >
+                        {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                    {confirmPassword.length > 0 && (
+                      <p
+                        className={`text-[11px] mt-1 font-medium ${
+                          passwordsMatch
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-red-600 dark:text-red-400'
+                        }`}
+                      >
+                        {passwordsMatch ? 'Passwords match.' : 'Passwords do not match.'}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Date of Birth (DD/MM/YYYY) with 18+ Validation & Calendar Picker */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label
+                        htmlFor="signup-dob"
+                        className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+                      >
+                        Date of Birth (DD/MM/YYYY) <span className="text-red-500">*</span>
+                      </label>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-red-600 dark:text-red-400">
+                        18+ Only
+                      </span>
+                    </div>
+                    <div className="relative flex items-center">
+                      <input
+                        id="signup-dob"
+                        type="text"
+                        inputMode="numeric"
+                        required
+                        maxLength={10}
+                        value={dobInput}
+                        onChange={(e) => {
+                          setError('');
+                          setDobInput(formatDobTyping(e.target.value));
+                        }}
+                        placeholder="DD/MM/YYYY"
+                        aria-label="Date of Birth in DD/MM/YYYY format"
+                        className={`w-full h-11 pl-3.5 pr-11 rounded-xl bg-zinc-50 dark:bg-zinc-950 border text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none focus:ring-2 ${
+                          isAgeValid
+                            ? 'border-emerald-500 focus:ring-emerald-500'
+                            : isUnder18 || isDobInvalid
+                              ? 'border-red-500 focus:ring-red-500'
+                              : 'border-zinc-200 dark:border-zinc-800 focus:ring-red-600'
+                        }`}
+                      />
+                      <label
+                        htmlFor="signup-dob-picker"
+                        title="Open date picker"
+                        className="absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
+                      >
+                        <Calendar className="w-4 h-4 pointer-events-none" />
+                        <input
+                          id="signup-dob-picker"
+                          type="date"
+                          aria-label="Pick Date of Birth from calendar"
+                          max={maxDateIso}
+                          value={dobIso || ''}
+                          onChange={(e) => {
+                            setError('');
+                            setDobInput(isoToDdmmyyyy(e.target.value));
+                          }}
+                          className="absolute inset-0 opacity-0 cursor-pointer"
+                        />
+                      </label>
+                    </div>
+                    {isDobInvalid ? (
+                      <p className="text-[11px] text-red-600 dark:text-red-400 font-medium mt-1 flex items-center gap-1">
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                        <span>Please enter a valid past date in DD/MM/YYYY format.</span>
+                      </p>
+                    ) : isUnder18 ? (
+                      <p className="text-[11px] text-red-600 dark:text-red-400 font-semibold mt-1 flex items-center gap-1">
+                        <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                        <span>Must be 18+ to join ({calculatedAge} years old calculated).</span>
+                      </p>
+                    ) : isAgeValid ? (
+                      <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mt-1 flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Age verified: {calculatedAge} years old (18+ eligible).</span>
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-zinc-400 mt-1">
+                        Enter DD/MM/YYYY or tap the calendar icon. Rise requires 18+ verification.
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Mandatory 18+ Age & Terms Confirmation Checkbox */}
+                  <div className="p-3 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800">
+                    <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        required
+                        checked={isAgeConfirmed}
+                        onChange={(e) => setIsAgeConfirmed(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 rounded border-zinc-300 text-red-600 focus:ring-red-600 cursor-pointer"
+                      />
+                      <span className="text-xs text-zinc-700 dark:text-zinc-300 leading-relaxed flex items-start gap-1.5">
+                        <ShieldCheck className="w-3.5 h-3.5 text-red-500 shrink-0 mt-0.5" />
+                        <span>
+                          I confirm I am 18+ and agree to the Terms &amp; Privacy Policy
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={!canSubmitNewAccount}
+                    className="w-full h-11 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.99] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    {isSubmitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Creating Account...</span>
+                      </>
+                    ) : (
+                      <>
+                        <span>Create Rise Account</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </>
+                    )}
+                  </button>
+                </form>
+              )}
+
+              {/* FORGOT PASSWORD / RESEND OTP VIEW */}
+              {mode === 'recovery' && (
+                <form onSubmit={handleSendPasswordReset} className="space-y-4">
+                  <div>
+                    <label
+                      htmlFor="recovery-email"
+                      className="block text-xs font-medium text-zinc-600 dark:text-zinc-400 mb-1"
+                    >
+                      Gmail / Email Address
+                    </label>
+                    <div className="relative">
+                      <Mail className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        id="recovery-email"
+                        type="email"
+                        required
+                        value={recoveryEmail}
+                        onChange={(e) => setRecoveryEmail(e.target.value)}
+                        placeholder="you@gmail.com"
+                        autoComplete="email"
+                        className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-2.5">
+                    <button
+                      type="submit"
+                      disabled={isSubmitting || !recoveryEmail.trim()}
+                      className="w-full h-11 rounded-xl bg-red-600 hover:bg-red-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      {isSubmitting ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Sending Reset Link...</span>
+                        </>
+                      ) : (
+                        <>
+                          <KeyRound className="w-4 h-4" />
+                          <span>Send Password Reset Email</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isSubmitting || !recoveryEmail.trim()}
+                      onClick={() => void handleSendOtp(recoveryEmail, true)}
+                      className="w-full h-11 rounded-xl border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-50 dark:hover:bg-zinc-800 text-sm font-semibold flex items-center justify-center gap-2 transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                      <span>Resend Sign-Up Verification OTP</span>
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => switchToMode('login')}
+                    className="w-full h-10 text-xs font-medium text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-200 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Back to Log In</span>
+                  </button>
+                </form>
+              )}
             </div>
           )}
         </div>
@@ -674,7 +1016,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
       {/* Quiet Footer */}
       <footer className="max-w-6xl w-full mx-auto text-center text-xs text-zinc-400 dark:text-zinc-600">
-        Rise Social · Creator Community
+        Rise Social · 18+ Verified Creator Community
       </footer>
     </div>
   );

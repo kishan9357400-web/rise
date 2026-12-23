@@ -222,7 +222,7 @@ export const ProfileSetupScreen: React.FC<ProfileSetupScreenProps> = ({
             type="button"
             onClick={onSignOut}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-zinc-600 dark:text-zinc-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 transition-colors cursor-pointer"
-            title="Sign out and switch Google account"
+            title="Sign out and switch account"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>Sign Out</span>
@@ -253,24 +253,24 @@ export const ProfileSetupScreen: React.FC<ProfileSetupScreenProps> = ({
             </p>
           </div>
 
-          {/* Connected Google Account Chip */}
+          {/* Connected Verified Email Chip */}
           <div className="mb-6 p-3.5 rounded-2xl bg-zinc-100/80 dark:bg-zinc-950/80 border border-zinc-200/80 dark:border-zinc-800 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               {photoUrl ? (
                 <img
                   src={photoUrl}
-                  alt={displayName || 'Google Profile'}
+                  alt={displayName || 'Profile'}
                   className="w-10 h-10 rounded-full object-cover shrink-0 ring-2 ring-rose-500/20"
                   referrerPolicy="no-referrer"
                 />
               ) : (
                 <div className="w-10 h-10 rounded-full bg-gradient-to-tr from-rose-600 to-pink-500 text-white font-bold flex items-center justify-center shrink-0 text-sm">
-                  {(displayName[0] || userEmail[0] || 'K').toUpperCase()}
+                  {(displayName[0] || userEmail[0] || 'R').toUpperCase()}
                 </div>
               )}
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-zinc-950 dark:text-zinc-50 truncate">
-                  {displayName || 'Google User'}
+                  {displayName || 'Rise Creator'}
                 </p>
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
                   {userEmail}
@@ -280,7 +280,7 @@ export const ProfileSetupScreen: React.FC<ProfileSetupScreenProps> = ({
 
             <div className="shrink-0 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 text-[11px] font-semibold">
               <CheckCircle2 className="w-3 h-3" />
-              <span>Google Verified</span>
+              <span>Email Verified</span>
             </div>
           </div>
 

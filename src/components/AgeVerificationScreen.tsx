@@ -24,14 +24,38 @@ interface AgeVerificationScreenProps {
 
 export function calculateAgeFromDob(dobString: string): number | null {
   if (!dobString) return null;
-  const parts = dobString.split('-');
-  if (parts.length !== 3) return null;
-  const year = parseInt(parts[0], 10);
-  const month = parseInt(parts[1], 10);
-  const day = parseInt(parts[2], 10);
-  if (isNaN(year) || isNaN(month) || isNaN(day)) return null;
+  const trimmed = dobString.trim();
+  let year: number;
+  let month: number;
+  let day: number;
+
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const parts = trimmed.split('-');
+    year = parseInt(parts[0], 10);
+    month = parseInt(parts[1], 10);
+    day = parseInt(parts[2], 10);
+  } else if (/^\d{2}\/\d{2}\/\d{4}$/.test(trimmed)) {
+    const parts = trimmed.split('/');
+    day = parseInt(parts[0], 10);
+    month = parseInt(parts[1], 10);
+    year = parseInt(parts[2], 10);
+  } else {
+    return null;
+  }
+
+  if (isNaN(year) || isNaN(month) || isNaN(day) || year < 1900) return null;
+  const parsedDate = new Date(year, month - 1, day);
+  if (
+    parsedDate.getFullYear() !== year ||
+    parsedDate.getMonth() !== month - 1 ||
+    parsedDate.getDate() !== day
+  ) {
+    return null;
+  }
 
   const today = new Date();
+  if (parsedDate.getTime() > today.getTime()) return null;
+
   let age = today.getFullYear() - year;
   const m = today.getMonth() + 1 - month;
   if (m < 0 || (m === 0 && today.getDate() < day)) {

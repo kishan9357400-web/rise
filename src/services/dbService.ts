@@ -290,7 +290,12 @@ class DbService {
 
   async ensureUserProfile(
     firebaseUser: User,
-    overrides?: { username?: string; displayName?: string }
+    overrides?: {
+      username?: string;
+      displayName?: string;
+      dateOfBirth?: string;
+      isAgeVerified?: boolean;
+    }
   ): Promise<UserProfile> {
     const existingPending = this.inFlightProfileEnsures.get(firebaseUser.uid);
     if (existingPending) {
@@ -306,7 +311,12 @@ class DbService {
 
   private async ensureUserProfileInternal(
     firebaseUser: User,
-    overrides?: { username?: string; displayName?: string }
+    overrides?: {
+      username?: string;
+      displayName?: string;
+      dateOfBirth?: string;
+      isAgeVerified?: boolean;
+    }
   ): Promise<UserProfile> {
     const userPath = `users/${firebaseUser.uid}`;
     const userRef = doc(db, 'users', firebaseUser.uid);
