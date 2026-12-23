@@ -20,6 +20,13 @@ import {
   getFilterById,
   renderStudioPhotoToFile,
 } from '../utils/cameraStudio';
+import {
+  QUICK_STUDIO_SAMPLES,
+  getCameraPermissionDeniedMessage,
+  isCameraPermissionError,
+} from '../utils/cameraFallback';
+
+const STUDIO_SAMPLE_IMAGES = QUICK_STUDIO_SAMPLES.filter((s) => Boolean(s.mediaUrl));
 
 export interface CapturedStudioResult {
   file: File;
@@ -90,14 +97,48 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
       }
 
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: mode },
-            width: { ideal: 1280 },
-            height: { ideal: 1600 },
-          },
-          audio: false,
-        });
+        const isFront = mode === 'user';
+        let stream: MediaStream;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: isFront
+              ? {
+                  facingMode: 'user',
+                  width: { ideal: 1280 },
+                  height: { ideal: 720 },
+                }
+              : {
+                  facingMode: { ideal: 'environment' },
+                  width: { ideal: 1280 },
+                  height: { ideal: 1600 },
+                },
+            audio: false,
+          });
+        } catch {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        }
+
+        if (isFront) {
+          try {
+            const videoTrack = stream.getVideoTracks()[0];
+            if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
+              const caps = videoTrack.getCapabilities() as MediaTrackCapabilities & {
+                zoom?: { min: number; max: number };
+              };
+              if (caps?.zoom && typeof videoTrack.applyConstraints === 'function') {
+                await videoTrack.applyConstraints({
+                  advanced: [{ zoom: 1 } as MediaTrackConstraintSet],
+                });
+              }
+            }
+          } catch {
+            // ignore zoom adjustment errors
+          }
+        }
+
         streamRef.current = stream;
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
@@ -109,10 +150,9 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
         }
         setCameraStatus('ready');
       } catch (err) {
-        const message =
-          err instanceof Error && err.name === 'NotAllowedError'
-            ? 'Camera permission was blocked. Allow camera access or import a photo to continue.'
-            : 'No active camera found on this device. You can import a photo and apply live filters and frames.';
+        const message = isCameraPermissionError(err)
+          ? getCameraPermissionDeniedMessage()
+          : 'No active camera found on this device. Upload a photo or pick a Quick studio sample below.';
         setCameraStatus('unavailable');
         setCameraError(message);
       }
@@ -455,8 +495,8 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
 
                   {/* Camera Unavailable / Starting Overlay */}
                   {!importedImageUrl && cameraStatus !== 'ready' && (
-                    <div className="absolute inset-0 bg-zinc-900/95 flex flex-col items-center justify-center p-5 text-center gap-3">
-                      <div className="w-12 h-12 rounded-2xl bg-zinc-800 border border-zinc-700 flex items-center justify-center text-zinc-200">
+                    <div className="absolute inset-0 bg-zinc-900/95 flex flex-col items-center justify-center p-5 text-center gap-3 overflow-y-auto">
+                      <div className="w-12 h-12 rounded-2xl bg-zinc-800 border border-zinc-700 flex items-center justify-center text-zinc-200 shrink-0">
                         <Camera className="w-6 h-6" />
                       </div>
                       <div className="space-y-1 max-w-xs">
@@ -465,12 +505,22 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                             ? 'Starting camera...'
                             : 'Camera unavailable'}
                         </p>
-                        <p className="text-xs text-zinc-400 leading-relaxed">
+                        <p className="text-xs text-zinc-300 leading-relaxed">
                           {cameraError ||
-                            'Allow camera access in your browser, or import any photo to test all filters and templates.'}
+                            'Allow camera access in your browser, upload a photo, or pick a Quick studio sample to test all filters and templates.'}
                         </p>
                       </div>
                       <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                        <label className="min-h-[40px] px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer">
+                          <ImagePlus className="w-3.5 h-3.5" />
+                          <span>Upload File</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={handleImportPhoto}
+                            className="sr-only"
+                          />
+                        </label>
                         <button
                           type="button"
                           onClick={() => void startCameraStream(facingMode)}
@@ -479,17 +529,31 @@ export const CameraStudioModal: React.FC<CameraStudioModalProps> = ({
                           <RefreshCw className="w-3.5 h-3.5" />
                           <span>Retry Camera</span>
                         </button>
-                        <label className="min-h-[40px] px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-xs font-semibold text-white flex items-center gap-1.5 cursor-pointer">
-                          <ImagePlus className="w-3.5 h-3.5" />
-                          <span>Import Photo</span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            onChange={handleImportPhoto}
-                            className="sr-only"
-                          />
-                        </label>
                       </div>
+
+                      {cameraStatus === 'unavailable' && (
+                        <div className="w-full max-w-xs pt-2 border-t border-zinc-800 space-y-1.5">
+                          <p className="text-[11px] font-medium text-zinc-400">
+                            Quick studio samples
+                          </p>
+                          <div className="flex flex-wrap items-center justify-center gap-1.5">
+                            {STUDIO_SAMPLE_IMAGES.map((sample) => (
+                              <button
+                                key={sample.label}
+                                type="button"
+                                onClick={() => {
+                                  if (!sample.mediaUrl) return;
+                                  setCaptureError('');
+                                  setImportedImageUrl(sample.mediaUrl);
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 text-[11px] font-semibold text-zinc-100 cursor-pointer"
+                              >
+                                {sample.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </LiveTemplateStage>

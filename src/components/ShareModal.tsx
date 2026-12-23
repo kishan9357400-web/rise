@@ -184,6 +184,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
                 mediaUrl={item.mediaUrl}
                 mediaType={item.mediaType}
                 visualVariant={item.visualVariant}
+                cssFilter={item.cssFilter}
                 alt={item.caption}
                 isPlaying={false}
                 isMuted

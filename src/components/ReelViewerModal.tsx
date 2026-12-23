@@ -3,6 +3,7 @@ import {
   Bookmark,
   ChevronDown,
   ChevronUp,
+  Eye,
   Heart,
   MessageCircle,
   MoreHorizontal,
@@ -17,9 +18,11 @@ import {
 } from 'lucide-react';
 import { detectMediaTypeFromUrl } from '../services/storageService';
 import { ReelItem, UserProfile } from '../types/rise';
+import { formatCompactNumber, formatViewsLabel } from '../utils/formatters';
 import { Avatar } from './Avatar';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import { MediaRenderer } from './MediaRenderer';
+import { ReelDownloadButton } from './ReelDownloadButton';
 import { VerifiedBadge } from './VerifiedBadge';
 
 interface ReelViewerModalProps {
@@ -38,6 +41,7 @@ interface ReelViewerModalProps {
   onToggleFollow: (user: UserProfile) => void;
   onDeleteReel: (reel: ReelItem) => Promise<void>;
   onOpenUserProfile?: (userId: string) => void;
+  onRecordReelView?: (reelId: string) => void;
 }
 
 export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
@@ -56,6 +60,7 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
   onToggleFollow,
   onDeleteReel,
   onOpenUserProfile,
+  onRecordReelView,
 }) => {
   const resolveStartReelId = (): string | null => {
     if (reels.length === 0) return null;
@@ -80,10 +85,31 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const slideRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const scrolledInitialKeyRef = useRef<string>('');
+  const recordedReelIdsRef = useRef<Set<string>>(new Set());
+  const reelsRef = useRef(reels);
+  reelsRef.current = reels;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
-  // Reset mute to sound ON and jump cleanly whenever opened for a target reel
+  useEffect(() => {
+    const timers = tapTimeoutRef.current;
+    return () => {
+      for (const id of Object.keys(timers)) {
+        window.clearTimeout(timers[id]);
+      }
+    };
+  }, []);
+
+  // Track unique view for the active reel in modal
+  useEffect(() => {
+    if (!isOpen || !activeReelId || !onRecordReelView) return;
+    if (!recordedReelIdsRef.current.has(activeReelId)) {
+      recordedReelIdsRef.current.add(activeReelId);
+      onRecordReelView(activeReelId);
+    }
+  }, [isOpen, activeReelId, onRecordReelView]);
+
+  // Reset mute to sound ON and jump cleanly only when modal opens or target changes
   useEffect(() => {
     if (!isOpen) {
       scrolledInitialKeyRef.current = '';
@@ -93,12 +119,13 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
     setPausedMap({});
     setOpenMenuReelId(null);
 
+    const currentReels = reelsRef.current;
     const startId =
-      initialReelId && reels.some((r) => r.id === initialReelId)
+      initialReelId && currentReels.some((r) => r.id === initialReelId)
         ? initialReelId
-        : reels[Math.max(0, Math.min(initialIndex, Math.max(0, reels.length - 1)))]?.id || null;
+        : currentReels[Math.max(0, Math.min(initialIndex, Math.max(0, currentReels.length - 1)))]?.id || null;
     setActiveReelId(startId);
-  }, [isOpen, initialReelId, initialIndex, reels]);
+  }, [isOpen, initialReelId, initialIndex]);
 
   // Ensure initial scroll jumps straight to the clicked Reel before/on paint
   useLayoutEffect(() => {
@@ -109,7 +136,7 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
         : reels[Math.max(0, Math.min(initialIndex, reels.length - 1))]?.id || null;
     if (!targetId) return;
 
-    const openKey = `${targetId}:${reels.length}`;
+    const openKey = `${targetId}`;
     if (scrolledInitialKeyRef.current === openKey) return;
     const slideEl = slideRefs.current[targetId];
     if (slideEl) {
@@ -350,6 +377,7 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                     isPlaying={!isPaused && isActiveSlide}
                     isMuted={isVoiceMuted}
                     volume={reel.musicVolume ?? 80}
+                    startSec={reel.musicStartSec ?? 0}
                   />
                 )}
                 <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-black/35 pointer-events-none" />
@@ -489,6 +517,11 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                   <p className="text-sm text-zinc-100 leading-snug line-clamp-2">{reel.caption}</p>
 
                   <div className="flex items-center gap-2 text-xs text-zinc-300">
+                    <span className="flex items-center gap-1 font-semibold text-white/95">
+                      <Eye className="w-3.5 h-3.5 text-zinc-300" />
+                      {formatViewsLabel(reel.viewsCount || 0)}
+                    </span>
+                    <span aria-hidden="true">·</span>
                     <Music2 className="w-3.5 h-3.5 text-red-400 shrink-0" />
                     <span className="truncate">{reel.audioLabel}</span>
                     <span aria-hidden="true">·</span>
@@ -527,6 +560,18 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                     <span className="text-xs font-semibold tabular-nums">{reel.commentsCount}</span>
                   </button>
 
+                  <div
+                    title={`${(reel.viewsCount || 0).toLocaleString()} views`}
+                    className="flex flex-col items-center gap-1 min-w-[44px] justify-center text-white select-none"
+                  >
+                    <span className="w-11 h-11 rounded-full bg-black/45 backdrop-blur-md flex items-center justify-center">
+                      <Eye className="w-5 h-5 text-zinc-200" />
+                    </span>
+                    <span className="text-[11px] font-semibold tabular-nums text-zinc-200">
+                      {formatCompactNumber(reel.viewsCount || 0)}
+                    </span>
+                  </div>
+
                   <button
                     type="button"
                     onClick={() => onShareReel(reel)}
@@ -556,6 +601,8 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                       {reel.isSaved ? 'Saved' : 'Save'}
                     </span>
                   </button>
+
+                  <ReelDownloadButton reel={reel} />
                 </div>
               </div>
             </div>
@@ -584,6 +631,7 @@ interface ViewerMusicTrackPlayerProps {
   isPlaying: boolean;
   isMuted: boolean;
   volume: number;
+  startSec?: number;
 }
 
 function ViewerMusicTrackPlayer({
@@ -591,20 +639,47 @@ function ViewerMusicTrackPlayer({
   isPlaying,
   isMuted,
   volume,
+  startSec = 0,
 }: ViewerMusicTrackPlayerProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const initializedSrcRef = useRef<string>('');
 
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
     audio.muted = isMuted;
     audio.volume = Math.max(0, Math.min(1, volume / 100));
+    const syncKey = `${src}|${startSec}`;
+    if (initializedSrcRef.current !== syncKey) {
+      initializedSrcRef.current = syncKey;
+      try {
+        audio.currentTime = startSec;
+      } catch {
+        // Ignore seek error before metadata loads
+      }
+    }
     if (isPlaying) {
       audio.play().catch(() => {});
     } else {
       audio.pause();
     }
-  }, [src, isPlaying, isMuted, volume]);
+  }, [src, isPlaying, isMuted, volume, startSec]);
 
-  return <audio ref={audioRef} src={src} loop preload="auto" />;
+  return (
+    <audio
+      ref={audioRef}
+      src={src}
+      loop
+      preload="auto"
+      onLoadedMetadata={() => {
+        if (audioRef.current && startSec > 0 && audioRef.current.currentTime < startSec) {
+          try {
+            audioRef.current.currentTime = startSec;
+          } catch {
+            // Ignore seek failure
+          }
+        }
+      }}
+    />
+  );
 }

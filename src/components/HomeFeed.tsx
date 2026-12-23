@@ -1,9 +1,11 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
+  Eye,
   Heart,
   MessageCircle,
   MoreHorizontal,
+  Music2,
   Plus,
   Send,
   Share2,
@@ -11,6 +13,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { PostItem, StoryItem, UserProfile } from '../types/rise';
+import { formatViewsLabel } from '../utils/formatters';
+import { canCommentOnAuthor } from '../utils/privacy';
 import { Avatar } from './Avatar';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import { MediaRenderer } from './MediaRenderer';
@@ -69,7 +73,40 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const [pendingDeletePost, setPendingDeletePost] = useState<PostItem | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+  const [playingAudioPostId, setPlayingAudioPostId] = useState<string | null>(null);
+  const feedAudioRef = useRef<HTMLAudioElement | null>(null);
+  const pendingStartSecRef = useRef<number>(0);
   const lastTapRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    const audio = feedAudioRef.current;
+    return () => {
+      audio?.pause();
+    };
+  }, []);
+
+  const handleToggleAudio = (post: PostItem) => {
+    if (!post.musicUrl) return;
+    if (playingAudioPostId === post.id) {
+      feedAudioRef.current?.pause();
+      setPlayingAudioPostId(null);
+    } else if (feedAudioRef.current) {
+      const startSec = Math.max(0, post.musicStartSec || 0);
+      pendingStartSecRef.current = startSec;
+      if (feedAudioRef.current.src !== post.musicUrl) {
+        feedAudioRef.current.src = post.musicUrl;
+      }
+      if (feedAudioRef.current.readyState >= 1) {
+        const dur = feedAudioRef.current.duration;
+        feedAudioRef.current.currentTime =
+          Number.isFinite(dur) && dur > 0 ? Math.min(startSec, Math.max(0, dur - 0.5)) : startSec;
+      }
+      feedAudioRef.current
+        .play()
+        .then(() => setPlayingAudioPostId(post.id))
+        .catch(() => setPlayingAudioPostId(null));
+    }
+  };
 
   const handleConfirmDelete = async () => {
     if (!pendingDeletePost) return;
@@ -98,6 +135,18 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
 
   const suggestedCreators = users.filter((u) => u.id !== currentUser.id).slice(0, 4);
   const hasActiveOwnStory = stories.some((s) => s.userId === currentUser.id);
+
+  const visiblePosts = useMemo(() => {
+    const userMap = new Map(users.map((u) => [u.id, u]));
+    const viewerIsAdmin = isUserAdmin(currentUser);
+    return posts.filter((p) => {
+      if (p.authorId === currentUser.id || viewerIsAdmin) return true;
+      const author = userMap.get(p.authorId);
+      if (!author) return true;
+      if (!author.isPrivate) return true;
+      return Boolean(author.isFollowing);
+    });
+  }, [currentUser, posts, users]);
 
   return (
     <div className="max-w-5xl mx-auto px-0 sm:px-6 py-4 sm:py-6 grid grid-cols-1 xl:grid-cols-12 gap-8 items-start">
@@ -139,6 +188,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                 displayName: story.displayName || 'Creator',
                 avatarUrl: story.avatarUrl,
                 avatarColor: story.avatarColor,
+                badge: story.badge,
               };
               const isOwn = author.id === currentUser.id;
               return (
@@ -154,8 +204,9 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                     ring={story.viewed ? 'seen' : 'unseen'}
                     className="group-hover:scale-105 transition-transform duration-150"
                   />
-                  <span className="text-[11px] font-medium text-zinc-700 dark:text-zinc-300 truncate w-full text-center">
-                    {isOwn ? 'Your story' : author.username}
+                  <span className="text-[11px] font-medium text-zinc-700 dark:text-zinc-300 w-full flex items-center justify-center gap-0.5">
+                    <span className="truncate">{isOwn ? 'Your story' : author.username}</span>
+                    <VerifiedBadge user={author} size="xs" />
                   </span>
                 </button>
               );
@@ -164,7 +215,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
         </section>
 
         {/* Feed Posts or Empty State */}
-        {posts.length === 0 ? (
+        {visiblePosts.length === 0 ? (
           <div className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-2xl p-8 text-center space-y-4">
             <div className="w-12 h-12 rounded-2xl bg-red-50 dark:bg-red-950/50 text-red-600 flex items-center justify-center mx-auto">
               <Sparkles className="w-6 h-6" />
@@ -197,7 +248,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
           </div>
         ) : (
           <div className="space-y-5">
-            {posts.map((post) => {
+            {visiblePosts.map((post) => {
               const matchedUser = users.find((u) => u.id === post.authorId);
               const author: UserProfile = matchedUser || {
                 id: post.authorId,
@@ -215,6 +266,7 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                 isFollowing: false,
               };
               const followTarget = matchedUser || author;
+              const commentPermission = canCommentOnAuthor(currentUser, followTarget);
               const draft = inlineDrafts[post.id] || '';
               const aspectClass =
                 post.aspectRatio === 'landscape'
@@ -256,6 +308,15 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                             </>
                           )}
                           <span className="shrink-0">{post.createdAt}</span>
+                          {post.audioLabel && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="flex items-center gap-1 text-[11px] text-zinc-500 dark:text-zinc-400 font-medium truncate max-w-[130px]">
+                                <Music2 className="w-3 h-3 text-red-500 shrink-0" />
+                                <span className="truncate">{post.audioLabel}</span>
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                     </button>
@@ -313,9 +374,44 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                       mediaUrl={post.mediaUrl}
                       mediaType={post.mediaType}
                       visualVariant={post.visualVariant}
+                      cssFilter={post.cssFilter}
                       alt={post.caption}
                       videoControls
                     />
+
+                    {post.audioLabel && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (post.musicUrl) {
+                            handleToggleAudio(post);
+                          }
+                        }}
+                        aria-label={
+                          post.musicUrl
+                            ? playingAudioPostId === post.id
+                              ? 'Pause track'
+                              : 'Play track'
+                            : post.audioLabel
+                        }
+                        className="absolute bottom-3 left-3 z-10 max-w-[80%] px-2.5 py-1.5 rounded-full bg-black/65 hover:bg-black/80 backdrop-blur-md border border-white/15 text-white text-[11px] font-semibold flex items-center gap-1.5 shadow-lg transition-transform active:scale-95 cursor-pointer"
+                      >
+                        <Music2
+                          className={`w-3 h-3 shrink-0 ${
+                            playingAudioPostId === post.id
+                              ? 'text-red-400 animate-spin'
+                              : 'text-red-400'
+                          }`}
+                        />
+                        <span className="truncate">{post.audioLabel}</span>
+                        {post.musicUrl && (
+                          <span className="text-[10px] text-zinc-300 font-normal shrink-0">
+                            {playingAudioPostId === post.id ? 'Playing' : 'Play'}
+                          </span>
+                        )}
+                      </button>
+                    )}
 
                     {/* Double-tap Crimson Heart Burst */}
                     {heartBurstId === post.id && (
@@ -378,16 +474,27 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                     </button>
                   </div>
 
-                  {/* Likes & Caption */}
+                  {/* Likes, Views & Caption */}
                   <div className="px-4 pb-3 space-y-1.5">
-                    <p className="text-sm font-semibold tabular-nums text-zinc-950 dark:text-zinc-50">
-                      {post.likesCount.toLocaleString()} {post.likesCount === 1 ? 'like' : 'likes'}
-                    </p>
+                    <div className="flex items-center justify-between text-sm font-semibold tabular-nums text-zinc-950 dark:text-zinc-50">
+                      <span>
+                        {post.likesCount.toLocaleString()} {post.likesCount === 1 ? 'like' : 'likes'}
+                      </span>
+                      <span className="text-xs text-zinc-400 font-normal flex items-center gap-1">
+                        <Eye className="w-3.5 h-3.5 text-zinc-400" />
+                        <span>{formatViewsLabel(post.viewsCount || 0)}</span>
+                      </span>
+                    </div>
 
                     <p className="text-sm text-zinc-800 dark:text-zinc-200 leading-relaxed">
-                      <span className="font-semibold text-zinc-950 dark:text-zinc-50 mr-1.5">
-                        {author.username}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onOpenUserProfile?.(author.id)}
+                        className="inline-flex items-center gap-1 font-semibold text-zinc-950 dark:text-zinc-50 mr-1.5 hover:underline align-baseline cursor-pointer"
+                      >
+                        <span>{author.username}</span>
+                        <VerifiedBadge user={author} size="xs" />
+                      </button>
                       {post.caption}
                     </p>
 
@@ -403,33 +510,39 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                     )}
 
                     {/* Quick inline comment */}
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (!draft.trim()) return;
-                        onAddInlineComment(post, draft);
-                        setInlineDrafts((prev) => ({ ...prev, [post.id]: '' }));
-                      }}
-                      className="pt-2 mt-2 border-t border-zinc-100 dark:border-zinc-800/80 flex items-center gap-2"
-                    >
-                      <input
-                        type="text"
-                        value={draft}
-                        onChange={(e) =>
-                          setInlineDrafts((prev) => ({ ...prev, [post.id]: e.target.value }))
-                        }
-                        placeholder="Add a comment..."
-                        className="flex-1 bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none py-1"
-                      />
-                      {draft.trim() && (
-                        <button
-                          type="submit"
-                          className="text-xs font-semibold text-red-600 hover:text-red-700 px-2 py-1 cursor-pointer"
-                        >
-                          Post
-                        </button>
-                      )}
-                    </form>
+                    {commentPermission.allowed ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (!draft.trim()) return;
+                          onAddInlineComment(post, draft);
+                          setInlineDrafts((prev) => ({ ...prev, [post.id]: '' }));
+                        }}
+                        className="pt-2 mt-2 border-t border-zinc-100 dark:border-zinc-800/80 flex items-center gap-2"
+                      >
+                        <input
+                          type="text"
+                          value={draft}
+                          onChange={(e) =>
+                            setInlineDrafts((prev) => ({ ...prev, [post.id]: e.target.value }))
+                          }
+                          placeholder="Add a comment..."
+                          className="flex-1 bg-transparent text-sm text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 focus:outline-none py-1"
+                        />
+                        {draft.trim() && (
+                          <button
+                            type="submit"
+                            className="text-xs font-semibold text-red-600 hover:text-red-700 px-2 py-1 cursor-pointer"
+                          >
+                            Post
+                          </button>
+                        )}
+                      </form>
+                    ) : (
+                      <p className="pt-2 mt-2 border-t border-zinc-100 dark:border-zinc-800/80 text-xs text-zinc-400">
+                        {commentPermission.reason}
+                      </p>
+                    )}
                   </div>
                 </article>
               );
@@ -549,6 +662,25 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
           setDeleteError('');
         }}
         onConfirm={() => void handleConfirmDelete()}
+      />
+
+      <audio
+        ref={feedAudioRef}
+        onLoadedMetadata={() => {
+          const audio = feedAudioRef.current;
+          if (!audio) return;
+          const startSec = pendingStartSecRef.current;
+          if (startSec > 0) {
+            const dur = audio.duration;
+            audio.currentTime =
+              Number.isFinite(dur) && dur > 0 ? Math.min(startSec, Math.max(0, dur - 0.5)) : startSec;
+          }
+        }}
+        onEnded={() => setPlayingAudioPostId(null)}
+        onPause={() => {
+          if (feedAudioRef.current?.ended) setPlayingAudioPostId(null);
+        }}
+        className="hidden"
       />
     </div>
   );

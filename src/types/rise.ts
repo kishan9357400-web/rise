@@ -17,6 +17,10 @@ export type EditorialVisualVariant =
 
 export type AccountType = 'personal' | 'professional';
 
+export type PrivacyAudience = 'everyone' | 'followers' | 'nobody';
+
+export type VerificationTick = 'none' | 'blue' | 'silver';
+
 export interface UserProfile {
   id: string;
   username: string;
@@ -32,14 +36,39 @@ export interface UserProfile {
   role?: string;
   isCreatorBadge?: boolean;
   blueTick?: boolean;
+  silverTick?: boolean;
+  verificationTick?: VerificationTick;
   accountType?: AccountType;
   isPrivate?: boolean;
+  allowMessagesFrom?: PrivacyAudience;
+  allowCommentsFrom?: PrivacyAudience;
+  requireFollowApproval?: boolean;
   notificationsEnabled?: boolean;
   followersCount: number;
   followingCount: number;
   postsCount: number;
+  profileVisitsCount?: number;
   isFollowing?: boolean;
+  hasPendingFollowRequest?: boolean;
   isOnline?: boolean;
+  lastSeen?: any;
+  blockedUsers?: string[];
+  dateOfBirth?: string;
+  isAgeVerified?: boolean;
+  ageVerifiedAt?: any;
+  isProfileComplete?: boolean;
+}
+
+export interface FollowRequestItem {
+  requesterId: string;
+  targetUserId: string;
+  requesterUsername: string;
+  requesterDisplayName: string;
+  requesterAvatarUrl?: string;
+  requesterAvatarColor?: string;
+  status: 'pending';
+  createdAt: string;
+  createdAtMs: number;
 }
 
 export interface CommentItem {
@@ -70,9 +99,16 @@ export interface PostItem {
   aspectRatio?: 'square' | 'landscape' | 'portrait';
   caption: string;
   location?: string;
+  cssFilter?: string;
+  audioLabel?: string;
+  musicUrl?: string;
+  musicStartSec?: number;
   createdAt: string;
+  createdAtMs?: number;
   likesCount: number;
   commentsCount: number;
+  viewsCount: number;
+  sharesCount?: number;
   isLiked: boolean;
   isSaved: boolean;
   comments: CommentItem[];
@@ -94,6 +130,7 @@ export interface ReelItem {
   caption: string;
   audioLabel: string;
   musicUrl?: string;
+  musicStartSec?: number;
   musicVolume?: number;
   filterName?: string;
   cssFilter?: string;
@@ -102,8 +139,11 @@ export interface ReelItem {
   muteOriginalAudio?: boolean;
   durationSec: number;
   createdAt: string;
+  createdAtMs?: number;
   likesCount: number;
   commentsCount: number;
+  viewsCount: number;
+  sharesCount?: number;
   isLiked: boolean;
   isSaved: boolean;
   comments: CommentItem[];
@@ -120,8 +160,20 @@ export interface StoryItem {
   mediaUrl?: string;
   mediaType?: MediaType;
   visualVariant?: EditorialVisualVariant;
+  cssFilter?: string;
   caption: string;
+  isReelStory?: boolean;
+  sourceReelId?: string;
+  duration?: number;
+  music?: any;
+  audioLabel?: string;
+  musicUrl?: string;
+  musicStartSec?: number;
+  musicVolume?: number;
+  muteOriginalAudio?: boolean;
   createdAt: string;
+  createdAtMs?: number;
+  expiresAtMs?: number;
   viewed: boolean;
 }
 
@@ -131,8 +183,11 @@ export interface MessageItem {
   senderId: string;
   receiverId?: string;
   text: string;
+  mediaUrl?: string;
+  mediaType?: 'image' | 'video';
   createdAt: string;
   read: boolean;
+  readAt?: string;
 }
 
 export interface ConversationItem {
@@ -144,6 +199,8 @@ export interface ConversationItem {
   updatedAtMs: number;
   unreadCount: number;
   unreadBy: string[];
+  chatTheme?: string;
+  chatNicknames?: Record<string, string>;
 }
 
 export interface NotificationItem {
@@ -154,7 +211,7 @@ export interface NotificationItem {
   actorDisplayName?: string;
   actorAvatarUrl?: string;
   actorAvatarColor?: string;
-  type: 'like' | 'comment' | 'follow' | 'mention';
+  type: 'like' | 'comment' | 'follow' | 'follow_request' | 'mention';
   targetText: string;
   createdAt: string;
   createdAtMs: number;
@@ -167,3 +224,43 @@ export interface AuthSession {
   provider: 'firebase';
   signedInAt: string;
 }
+
+export type CallType = 'audio' | 'video';
+export type CallStatus = 'ringing' | 'connected' | 'declined' | 'ended' | 'missed';
+
+export interface CallSdpPayload {
+  type: 'offer' | 'answer';
+  sdp: string;
+}
+
+export interface CallSignalingSession {
+  id: string;
+  callerId: string;
+  callerName?: string;
+  callerUsername?: string;
+  callerAvatarUrl?: string;
+  callerAvatarColor?: string;
+  calleeId: string;
+  calleeName?: string;
+  calleeUsername?: string;
+  calleeAvatarUrl?: string;
+  calleeAvatarColor?: string;
+  participantIds: string[];
+  callType: CallType;
+  status: CallStatus;
+  offer: CallSdpPayload;
+  answer?: CallSdpPayload;
+  endedBy?: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface IceCandidatePayload {
+  id: string;
+  senderId: string;
+  candidate: string;
+  sdpMid?: string | null;
+  sdpMLineIndex?: number | null;
+  usernameFragment?: string | null;
+}
+

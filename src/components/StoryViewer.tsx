@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   MoreHorizontal,
+  Music2,
   Pause,
   Play,
   Send,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import { detectMediaTypeFromUrl } from '../services/storageService';
 import { StoryItem, UserProfile } from '../types/rise';
+import { canMessageUser } from '../utils/privacy';
 import { Avatar } from './Avatar';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import { MediaRenderer } from './MediaRenderer';
@@ -22,6 +24,7 @@ interface StoryViewerProps {
   stories: StoryItem[];
   users: UserProfile[];
   currentUserId: string;
+  currentUser?: UserProfile;
   initialIndex: number;
   onClose: () => void;
   onMarkViewed: (storyId: string) => void;
@@ -34,6 +37,7 @@ export const StoryViewer: React.FC<StoryViewerProps> = ({
   stories,
   users,
   currentUserId,
+  currentUser,
   initialIndex,
   onClose,
   onMarkViewed,
@@ -55,6 +59,21 @@ export const StoryViewer: React.FC<StoryViewerProps> = ({
   const safeIndex = Math.min(currentIndex, Math.max(0, stories.length - 1));
   const activeStory = stories[safeIndex];
   const activeStoryId = activeStory?.id;
+  const resolvedMediaType = activeStory
+    ? activeStory.mediaType ||
+      (activeStory.isReelStory
+        ? 'video'
+        : activeStory.mediaUrl
+          ? detectMediaTypeFromUrl(activeStory.mediaUrl)
+          : 'image')
+    : 'image';
+  const isTimedMediaStory = Boolean(
+    activeStory?.mediaUrl &&
+      (activeStory.isReelStory || resolvedMediaType === 'video' || resolvedMediaType === 'audio')
+  );
+
+  const musicAudioRef = useRef<HTMLAudioElement | null>(null);
+  const photoElapsedMsRef = useRef<number>(0);
   const onMarkViewedRef = useRef(onMarkViewed);
   onMarkViewedRef.current = onMarkViewed;
   const onCloseRef = useRef(onClose);
@@ -78,21 +97,30 @@ export const StoryViewer: React.FC<StoryViewerProps> = ({
   }, [activeStoryId]);
 
   useEffect(() => {
+    photoElapsedMsRef.current = 0;
     setProgress(0);
     setMenuOpen(false);
-  }, [safeIndex]);
+  }, [safeIndex, activeStoryId]);
 
+  // Photo & editorial visual stories: smooth 7-second timer (paused cleanly without resetting)
   useEffect(() => {
-    if (isPaused || menuOpen || confirmDeleteOpen || !activeStoryId) return;
+    if (isPaused || menuOpen || confirmDeleteOpen || !activeStoryId || isTimedMediaStory) return;
+    const totalMs = 7000;
+    let lastTick = Date.now();
     const interval = window.setInterval(() => {
-      setProgress((prev) => (prev >= 100 ? 100 : prev + 2));
+      const now = Date.now();
+      photoElapsedMsRef.current = Math.min(totalMs, photoElapsedMsRef.current + (now - lastTick));
+      lastTick = now;
+      const pct = Math.min(100, (photoElapsedMsRef.current / totalMs) * 100);
+      setProgress(pct);
     }, 100);
     return () => window.clearInterval(interval);
-  }, [isPaused, menuOpen, confirmDeleteOpen, activeStoryId]);
+  }, [isPaused, menuOpen, confirmDeleteOpen, activeStoryId, isTimedMediaStory]);
 
   useEffect(() => {
     if (progress < 100 || !activeStoryId) return;
     if (safeIndex < stories.length - 1) {
+      photoElapsedMsRef.current = 0;
       setProgress(0);
       setCurrentIndex((i) => i + 1);
     } else {
@@ -100,16 +128,48 @@ export const StoryViewer: React.FC<StoryViewerProps> = ({
     }
   }, [progress, safeIndex, stories.length, activeStoryId]);
 
+  const isMediaPlaying = !isPaused && !menuOpen && !confirmDeleteOpen;
+  const activeMusicUrl = activeStory?.musicUrl;
+  const activeMusicStartSec = activeStory?.musicStartSec ?? 0;
+  const activeMusicVolume = activeStory?.musicVolume ?? 80;
+
+  useEffect(() => {
+    const audio = musicAudioRef.current;
+    if (!audio || !activeMusicUrl || audio.readyState < 1) return;
+    try {
+      const dur = audio.duration;
+      audio.currentTime = Number.isFinite(dur)
+        ? Math.min(activeMusicStartSec, Math.max(0, dur - 0.5))
+        : activeMusicStartSec;
+    } catch {
+      // ignore seek failure
+    }
+  }, [activeStoryId, activeMusicUrl, activeMusicStartSec]);
+
+  useEffect(() => {
+    const audio = musicAudioRef.current;
+    if (!audio || !activeMusicUrl) return;
+    audio.volume = Math.max(0, Math.min(1, activeMusicVolume / 100));
+    audio.muted = isVoiceMuted;
+    if (isMediaPlaying && !isVoiceMuted) {
+      audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+  }, [activeMusicUrl, activeMusicVolume, isMediaPlaying, isVoiceMuted]);
+
   if (!activeStory) return null;
 
   const isOwner = activeStory.userId === currentUserId;
-  const resolvedMediaType =
-    activeStory.mediaType ||
-    (activeStory.mediaUrl ? detectMediaTypeFromUrl(activeStory.mediaUrl) : 'image');
+  const replyPermission =
+    !isOwner && currentUser && author
+      ? canMessageUser(currentUser, author as UserProfile)
+      : { allowed: !isOwner };
+  const canReplyToStory = !isOwner && replyPermission.allowed;
   const hasSoundTrack = Boolean(
-    activeStory.mediaUrl && (resolvedMediaType === 'video' || resolvedMediaType === 'audio')
+    activeStory.musicUrl ||
+      (activeStory.mediaUrl && (resolvedMediaType === 'video' || resolvedMediaType === 'audio'))
   );
-  const isMediaPlaying = !isPaused && !menuOpen && !confirmDeleteOpen;
 
   const handleConfirmDelete = async () => {
     setDeleteError('');
@@ -156,15 +216,49 @@ export const StoryViewer: React.FC<StoryViewerProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-black/95 flex items-center justify-center p-0 sm:p-6">
       <div className="relative w-full h-full sm:max-w-[420px] sm:h-[86vh] sm:rounded-3xl overflow-hidden bg-zinc-950 border border-zinc-800 shadow-2xl flex flex-col">
+        {/* Story Background Music Audio */}
+        {activeStory.musicUrl && (
+          <audio
+            ref={musicAudioRef}
+            src={activeStory.musicUrl}
+            loop
+            preload="auto"
+            onLoadedMetadata={(e) => {
+              if (activeMusicStartSec > 0) {
+                try {
+                  const dur = e.currentTarget.duration;
+                  e.currentTarget.currentTime = Number.isFinite(dur)
+                    ? Math.min(activeMusicStartSec, Math.max(0, dur - 0.5))
+                    : activeMusicStartSec;
+                } catch {
+                  // ignore seek error
+                }
+              }
+            }}
+          />
+        )}
+
         {/* Story Media Background */}
         <div className="absolute inset-0">
           <MediaRenderer
+            key={activeStory.id}
             mediaUrl={activeStory.mediaUrl}
             mediaType={resolvedMediaType}
             visualVariant={activeStory.visualVariant}
+            cssFilter={activeStory.cssFilter}
             alt={activeStory.caption}
             isPlaying={isMediaPlaying}
-            isMuted={isVoiceMuted}
+            isMuted={isVoiceMuted || Boolean(activeStory.muteOriginalAudio && activeStory.musicUrl)}
+            loop={false}
+            onMediaTimeUpdate={(currentTime, duration) => {
+              if (!isTimedMediaStory || !duration) return;
+              setProgress(Math.min(99.5, (currentTime / duration) * 100));
+            }}
+            onMediaEnded={() => {
+              if (!isTimedMediaStory) return;
+              setProgress(100);
+            }}
+            onAutoplayMutedFallback={() => setIsVoiceMuted(true)}
           />
           <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-transparent to-black/80 pointer-events-none" />
         </div>
@@ -204,6 +298,11 @@ export const StoryViewer: React.FC<StoryViewerProps> = ({
                   </span>
                   <VerifiedBadge user={author} size="xs" />
                   <span className="text-xs text-zinc-300">· {activeStory.createdAt}</span>
+                  {activeStory.isReelStory && (
+                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-red-600/80 text-[10px] font-semibold text-white tracking-wide uppercase">
+                      Reel
+                    </span>
+                  )}
                 </div>
                 {author?.badge && (
                   <p className="text-[11px] text-zinc-300">{author.badge}</p>
@@ -302,31 +401,39 @@ export const StoryViewer: React.FC<StoryViewerProps> = ({
 
         {/* Caption & Reply Bar */}
         <div className="relative z-20 p-4 space-y-3">
+          {activeStory.musicUrl && activeStory.audioLabel && (
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/55 backdrop-blur-md border border-white/15 text-[11px] font-medium text-white/95 max-w-full">
+              <Music2 className="w-3.5 h-3.5 text-red-400 shrink-0" />
+              <span className="truncate">{activeStory.audioLabel}</span>
+            </div>
+          )}
           <p className="text-sm text-white/95 font-medium drop-shadow-sm">{activeStory.caption}</p>
 
-          {sentNotice && (
+          {canReplyToStory && sentNotice && (
             <p className="text-xs font-medium text-emerald-400">Reply sent to @{author?.username}</p>
           )}
 
-          <form onSubmit={handleSendReply} className="flex items-center gap-2">
-            <input
-              type="text"
-              value={replyText}
-              onFocus={() => setIsPaused(true)}
-              onBlur={() => setIsPaused(false)}
-              onChange={(e) => setReplyText(e.target.value)}
-              placeholder={`Message ${author?.displayName || 'creator'}...`}
-              className="flex-1 h-11 px-4 rounded-full bg-white/15 backdrop-blur-md border border-white/25 text-sm text-white placeholder:text-zinc-300 focus:outline-none focus:ring-2 focus:ring-red-500"
-            />
-            <button
-              type="submit"
-              disabled={!replyText.trim()}
-              aria-label="Send story reply"
-              className="min-h-[44px] min-w-[44px] rounded-full bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white flex items-center justify-center transition-colors cursor-pointer"
-            >
-              <Send className="w-4 h-4" />
-            </button>
-          </form>
+          {canReplyToStory && (
+            <form onSubmit={handleSendReply} className="flex items-center gap-2">
+              <input
+                type="text"
+                value={replyText}
+                onFocus={() => setIsPaused(true)}
+                onBlur={() => setIsPaused(false)}
+                onChange={(e) => setReplyText(e.target.value)}
+                placeholder={`Message ${author?.displayName || 'creator'}...`}
+                className="flex-1 h-11 px-4 rounded-full bg-white/15 backdrop-blur-md border border-white/25 text-sm text-white placeholder:text-zinc-300 focus:outline-none focus:ring-2 focus:ring-red-500"
+              />
+              <button
+                type="submit"
+                disabled={!replyText.trim()}
+                aria-label="Send story reply"
+                className="min-h-[44px] min-w-[44px] rounded-full bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </form>
+          )}
         </div>
       </div>
 

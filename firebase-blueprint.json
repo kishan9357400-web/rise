@@ -15,13 +15,24 @@
         "isVerified": { "type": "boolean" },
         "isAdmin": { "type": "boolean" },
         "blueTick": { "type": "boolean" },
+        "silverTick": { "type": "boolean" },
         "accountType": { "type": "string", "enum": ["personal", "professional"] },
         "isPrivate": { "type": "boolean" },
+        "allowMessagesFrom": { "type": "string", "enum": ["everyone", "followers", "nobody"] },
+        "allowCommentsFrom": { "type": "string", "enum": ["everyone", "followers", "nobody"] },
+        "requireFollowApproval": { "type": "boolean" },
         "notificationsEnabled": { "type": "boolean" },
         "followersCount": { "type": "number" },
         "followingCount": { "type": "number" },
         "postsCount": { "type": "number" },
+        "profileVisitsCount": { "type": "number" },
         "isOnline": { "type": "boolean" },
+        "lastSeen": { "type": "string", "format": "date-time" },
+        "blockedUsers": { "type": "array" },
+        "dateOfBirth": { "type": "string", "maxLength": 20 },
+        "isAgeVerified": { "type": "boolean" },
+        "ageVerifiedAt": { "type": "string", "format": "date-time" },
+        "isProfileComplete": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -49,6 +60,22 @@
       },
       "required": ["followerId", "targetUserId", "createdAt"]
     },
+    "FollowRequest": {
+      "title": "FollowRequest",
+      "description": "Pending follow request for private accounts under /users/{userId}/followRequests/{requesterId}.",
+      "type": "object",
+      "properties": {
+        "requesterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetUserId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterUsername": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "requesterDisplayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "requesterAvatarUrl": { "type": "string", "maxLength": 2048 },
+        "requesterAvatarColor": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["pending"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requesterId", "targetUserId", "requesterUsername", "requesterDisplayName", "status", "createdAt"]
+    },
     "Post": {
       "title": "Post",
       "description": "Feed post stored in /posts/{postId}.",
@@ -68,8 +95,14 @@
         "aspectRatio": { "type": "string", "enum": ["square", "landscape", "portrait"] },
         "caption": { "type": "string", "minLength": 1, "maxLength": 2200 },
         "location": { "type": "string", "maxLength": 120 },
+        "cssFilter": { "type": "string", "maxLength": 240 },
+        "audioLabel": { "type": "string", "maxLength": 150 },
+        "musicUrl": { "type": "string", "maxLength": 2048 },
+        "musicStartSec": { "type": "number" },
         "likesCount": { "type": "number" },
         "commentsCount": { "type": "number" },
+        "viewsCount": { "type": "number" },
+        "sharesCount": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "authorId", "authorUsername", "authorDisplayName", "aspectRatio", "caption", "likesCount", "commentsCount", "createdAt"]
@@ -132,6 +165,7 @@
         "caption": { "type": "string", "minLength": 1, "maxLength": 2200 },
         "audioLabel": { "type": "string", "minLength": 1, "maxLength": 120 },
         "musicUrl": { "type": "string", "maxLength": 2048 },
+        "musicStartSec": { "type": "number" },
         "musicVolume": { "type": "number" },
         "filterName": { "type": "string", "maxLength": 40 },
         "cssFilter": { "type": "string", "maxLength": 240 },
@@ -141,6 +175,8 @@
         "durationSec": { "type": "number" },
         "likesCount": { "type": "number" },
         "commentsCount": { "type": "number" },
+        "viewsCount": { "type": "number" },
+        "sharesCount": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "authorId", "authorUsername", "authorDisplayName", "mediaType", "caption", "audioLabel", "durationSec", "likesCount", "commentsCount", "createdAt"]
@@ -160,7 +196,18 @@
         "mediaUrl": { "type": "string", "maxLength": 2048 },
         "mediaType": { "type": "string", "enum": ["image", "video", "audio"] },
         "visualVariant": { "type": "string", "maxLength": 40 },
-        "caption": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "cssFilter": { "type": "string", "maxLength": 240 },
+        "caption": { "type": "string", "maxLength": 300 },
+        "audioLabel": { "type": "string", "maxLength": 150 },
+        "musicUrl": { "type": "string", "maxLength": 2048 },
+        "musicStartSec": { "type": "number" },
+        "musicVolume": { "type": "number" },
+        "muteOriginalAudio": { "type": "boolean" },
+        "isReelStory": { "type": "boolean" },
+        "sourceReelId": { "type": "string", "maxLength": 128 },
+        "duration": { "type": "number" },
+        "createdAtMs": { "type": "number" },
+        "expiresAtMs": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "username", "displayName", "caption", "createdAt"]
@@ -175,6 +222,8 @@
         "lastMessage": { "type": "string", "maxLength": 1000 },
         "lastSenderId": { "type": "string", "maxLength": 128 },
         "unreadBy": { "type": "array" },
+        "chatTheme": { "type": "string", "maxLength": 40 },
+        "chatNicknames": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -189,7 +238,11 @@
         "conversationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "receiverId": { "type": "string", "maxLength": 128 },
-        "text": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "text": { "type": "string", "maxLength": 2000 },
+        "mediaUrl": { "type": "string", "maxLength": 2048 },
+        "mediaType": { "type": "string", "enum": ["image", "video"] },
+        "read": { "type": "boolean" },
+        "readAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "conversationId", "senderId", "text", "createdAt"]
@@ -218,12 +271,53 @@
         "actorDisplayName": { "type": "string", "minLength": 1, "maxLength": 60 },
         "actorAvatarUrl": { "type": "string", "maxLength": 2048 },
         "actorAvatarColor": { "type": "string", "maxLength": 20 },
-        "type": { "type": "string", "enum": ["like", "comment", "follow", "mention"] },
+        "type": { "type": "string", "enum": ["like", "comment", "follow", "follow_request", "mention"] },
         "targetText": { "type": "string", "minLength": 1, "maxLength": 240 },
         "read": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "recipientId", "actorId", "actorUsername", "actorDisplayName", "type", "targetText", "read", "createdAt"]
+    },
+    "CallSession": {
+      "title": "CallSession",
+      "description": "Real-time WebRTC signaling session stored in /calls/{callId}.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callerName": { "type": "string", "maxLength": 60 },
+        "callerUsername": { "type": "string", "maxLength": 40 },
+        "callerAvatarUrl": { "type": "string", "maxLength": 2048 },
+        "callerAvatarColor": { "type": "string", "maxLength": 20 },
+        "calleeId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "calleeName": { "type": "string", "maxLength": 60 },
+        "calleeUsername": { "type": "string", "maxLength": 40 },
+        "calleeAvatarUrl": { "type": "string", "maxLength": 2048 },
+        "calleeAvatarColor": { "type": "string", "maxLength": 20 },
+        "participantIds": { "type": "array" },
+        "callType": { "type": "string", "enum": ["audio", "video"] },
+        "status": { "type": "string", "enum": ["ringing", "connected", "declined", "ended", "missed"] },
+        "offer": { "type": "object" },
+        "answer": { "type": "object" },
+        "endedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "callerId", "calleeId", "participantIds", "callType", "status", "offer", "createdAt", "updatedAt"]
+    },
+    "IceCandidate": {
+      "title": "IceCandidate",
+      "description": "WebRTC ICE candidate stored under /calls/{callId}/callerCandidates or calleeCandidates.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "candidate": { "type": "string", "maxLength": 2048 },
+        "sdpMid": { "type": "string", "maxLength": 64 },
+        "sdpMLineIndex": { "type": "number" },
+        "usernameFragment": { "type": "string", "maxLength": 256 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "candidate", "createdAt"]
     }
   },
   "firestore": {
@@ -247,6 +341,10 @@
       "schema": { "$ref": "#/entities/FollowEdge" },
       "description": "Users followed by a user"
     },
+    "/users/{userId}/followRequests/{requesterId}": {
+      "schema": { "$ref": "#/entities/FollowRequest" },
+      "description": "Pending follow requests awaiting approval for a private account"
+    },
     "/users/{userId}/savedPosts/{postId}": {
       "schema": { "$ref": "#/entities/SavedItem" },
       "description": "User bookmarked posts"
@@ -267,6 +365,10 @@
       "schema": { "$ref": "#/entities/LikeRecord" },
       "description": "Post likes"
     },
+    "/posts/{postId}/views/{userId}": {
+      "schema": { "$ref": "#/entities/LikeRecord" },
+      "description": "Unique post view records"
+    },
     "/posts/{postId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/Comment" },
       "description": "Post comments"
@@ -282,6 +384,10 @@
     "/reels/{reelId}/likes/{userId}": {
       "schema": { "$ref": "#/entities/LikeRecord" },
       "description": "Reel likes"
+    },
+    "/reels/{reelId}/views/{userId}": {
+      "schema": { "$ref": "#/entities/LikeRecord" },
+      "description": "Unique reel view records"
     },
     "/reels/{reelId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/Comment" },
@@ -306,6 +412,18 @@
     "/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/Notification" },
       "description": "Activity notifications for a recipient"
+    },
+    "/calls/{callId}": {
+      "schema": { "$ref": "#/entities/CallSession" },
+      "description": "WebRTC call signaling documents"
+    },
+    "/calls/{callId}/callerCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "ICE candidates gathered by the caller"
+    },
+    "/calls/{callId}/calleeCandidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/IceCandidate" },
+      "description": "ICE candidates gathered by the callee"
     }
   }
 }

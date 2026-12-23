@@ -1,8 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
+  Check,
+  Download,
+  Eye,
   Film,
   Heart,
+  Loader2,
   MessageCircle,
   MoreHorizontal,
   Music2,
@@ -16,6 +20,8 @@ import {
 } from 'lucide-react';
 import { detectMediaTypeFromUrl } from '../services/storageService';
 import { ReelItem, UserProfile } from '../types/rise';
+import { downloadCleanReel } from '../utils/downloadMedia';
+import { formatCompactNumber, formatViewsLabel } from '../utils/formatters';
 import { Avatar } from './Avatar';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import { MediaRenderer } from './MediaRenderer';
@@ -34,6 +40,7 @@ interface ReelsViewProps {
   onOpenCreateReel: () => void;
   onDeleteReel: (reel: ReelItem) => Promise<void>;
   onOpenUserProfile?: (userId: string) => void;
+  onRecordReelView?: (reelId: string) => void;
 }
 
 export const ReelsView: React.FC<ReelsViewProps> = ({
@@ -49,6 +56,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
   onOpenCreateReel,
   onDeleteReel,
   onOpenUserProfile,
+  onRecordReelView,
 }) => {
   const [pausedMap, setPausedMap] = useState<Record<string, boolean>>({});
   const [isVoiceMuted, setIsVoiceMuted] = useState(false);
@@ -58,10 +66,38 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
   const [heartBurstId, setHeartBurstId] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+  const [downloadedId, setDownloadedId] = useState<string | null>(null);
   const lastTapRef = useRef<Record<string, number>>({});
   const tapTimeoutRef = useRef<Record<string, number>>({});
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const slideRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const recordedReelIdsRef = useRef<Set<string>>(new Set());
+
+  const handleDownloadReel = async (reel: ReelItem) => {
+    if (downloadingId) return;
+    setDownloadingId(reel.id);
+    try {
+      await downloadCleanReel(reel);
+      setDownloadedId(reel.id);
+      setTimeout(() => {
+        setDownloadedId((prev) => (prev === reel.id ? null : prev));
+      }, 2500);
+    } catch (err) {
+      console.warn('Failed to download clean reel:', err);
+    } finally {
+      setDownloadingId((prev) => (prev === reel.id ? null : prev));
+    }
+  };
+
+  useEffect(() => {
+    const timers = tapTimeoutRef.current;
+    return () => {
+      for (const id of Object.keys(timers)) {
+        window.clearTimeout(timers[id]);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (reels.length === 0) {
@@ -72,6 +108,15 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
       setActiveReelId(reels[0].id);
     }
   }, [reels, activeReelId]);
+
+  // Track unique view for the currently active reel
+  useEffect(() => {
+    if (!activeReelId || !onRecordReelView) return;
+    if (!recordedReelIdsRef.current.has(activeReelId)) {
+      recordedReelIdsRef.current.add(activeReelId);
+      onRecordReelView(activeReelId);
+    }
+  }, [activeReelId, onRecordReelView]);
 
   useEffect(() => {
     const root = scrollContainerRef.current;
@@ -252,6 +297,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                       isPlaying={!isPaused && isActiveSlide}
                       isMuted={isVoiceMuted}
                       volume={reel.musicVolume ?? 80}
+                      startSec={reel.musicStartSec ?? 0}
                     />
                   )}
                   <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/20 to-black/35 pointer-events-none" />
@@ -387,6 +433,11 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                     <p className="text-sm text-zinc-100 leading-snug line-clamp-2">{reel.caption}</p>
 
                     <div className="flex items-center gap-2 text-xs text-zinc-300">
+                      <span className="flex items-center gap-1 font-semibold text-white/95">
+                        <Eye className="w-3.5 h-3.5 text-zinc-300" />
+                        {formatViewsLabel(reel.viewsCount || 0)}
+                      </span>
+                      <span aria-hidden="true">·</span>
                       <Music2 className="w-3.5 h-3.5 text-red-400 shrink-0" />
                       <span className="truncate">{reel.audioLabel}</span>
                       <span aria-hidden="true">·</span>
@@ -426,6 +477,18 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                       <span className="text-xs font-semibold tabular-nums">{reel.commentsCount}</span>
                     </button>
 
+                    <div
+                      title={`${(reel.viewsCount || 0).toLocaleString()} views`}
+                      className="flex flex-col items-center gap-1 min-w-[44px] justify-center text-white select-none"
+                    >
+                      <span className="w-11 h-11 rounded-full bg-black/45 backdrop-blur-md flex items-center justify-center">
+                        <Eye className="w-5 h-5 text-zinc-200" />
+                      </span>
+                      <span className="text-[11px] font-semibold tabular-nums text-zinc-200">
+                        {formatCompactNumber(reel.viewsCount || 0)}
+                      </span>
+                    </div>
+
                     <button
                       type="button"
                       onClick={() => onShareReel(reel)}
@@ -451,6 +514,31 @@ export const ReelsView: React.FC<ReelsViewProps> = ({
                       </span>
                       <span className="text-[11px] font-medium">
                         {reel.isSaved ? 'Saved' : 'Save'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleDownloadReel(reel)}
+                      disabled={downloadingId === reel.id}
+                      aria-label="Download reel"
+                      className="flex flex-col items-center gap-1 min-w-[44px] min-h-[44px] justify-center text-white cursor-pointer group"
+                    >
+                      <span className="w-11 h-11 rounded-full bg-black/45 backdrop-blur-md flex items-center justify-center hover:bg-black/65 transition-colors">
+                        {downloadingId === reel.id ? (
+                          <Loader2 className="w-5 h-5 animate-spin text-red-400" />
+                        ) : downloadedId === reel.id ? (
+                          <Check className="w-5 h-5 text-emerald-400" />
+                        ) : (
+                          <Download className="w-5 h-5 group-hover:scale-110 transition-transform" />
+                        )}
+                      </span>
+                      <span className="text-[11px] font-medium">
+                        {downloadingId === reel.id
+                          ? 'Saving...'
+                          : downloadedId === reel.id
+                            ? 'Saved'
+                            : 'Download'}
                       </span>
                     </button>
                   </div>
@@ -482,6 +570,7 @@ interface ReelMusicTrackPlayerProps {
   isPlaying: boolean;
   isMuted: boolean;
   volume: number;
+  startSec?: number;
 }
 
 function ReelMusicTrackPlayer({
@@ -489,20 +578,47 @@ function ReelMusicTrackPlayer({
   isPlaying,
   isMuted,
   volume,
+  startSec = 0,
 }: ReelMusicTrackPlayerProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const initializedSrcRef = useRef<string>('');
 
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
     audio.muted = isMuted;
     audio.volume = Math.max(0, Math.min(1, volume / 100));
+    const syncKey = `${src}|${startSec}`;
+    if (initializedSrcRef.current !== syncKey) {
+      initializedSrcRef.current = syncKey;
+      try {
+        audio.currentTime = startSec;
+      } catch {
+        // Ignore seek error before metadata loads
+      }
+    }
     if (isPlaying) {
       audio.play().catch(() => {});
     } else {
       audio.pause();
     }
-  }, [src, isPlaying, isMuted, volume]);
+  }, [src, isPlaying, isMuted, volume, startSec]);
 
-  return <audio ref={audioRef} src={src} loop preload="auto" />;
+  return (
+    <audio
+      ref={audioRef}
+      src={src}
+      loop
+      preload="auto"
+      onLoadedMetadata={() => {
+        if (audioRef.current && startSec > 0 && audioRef.current.currentTime < startSec) {
+          try {
+            audioRef.current.currentTime = startSec;
+          } catch {
+            // Ignore seek failure
+          }
+        }
+      }}
+    />
+  );
 }

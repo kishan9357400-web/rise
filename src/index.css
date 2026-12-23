@@ -26,6 +26,13 @@
   scrollbar-width: none;
 }
 
+html.chat-viewport-lock,
+html.chat-viewport-lock body {
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior-y: contain;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

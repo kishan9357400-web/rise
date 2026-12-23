@@ -1,12 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { useOptionalDpPreview } from '../context/DpPreviewContext';
 import { UserProfile } from '../types/rise';
+import { isUserTrulyOnline } from '../utils/formatters';
 
 interface AvatarProps {
-  user?: Pick<UserProfile, 'displayName' | 'username' | 'avatarUrl' | 'avatarColor' | 'isOnline'>;
+  user?: Partial<UserProfile> &
+    Pick<UserProfile, 'displayName' | 'username' | 'avatarUrl' | 'avatarColor' | 'isOnline'>;
   size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   ring?: 'none' | 'unseen' | 'seen';
   showOnline?: boolean;
   className?: string;
+  disableLongPress?: boolean;
 }
 
 const SIZE_MAP = {
@@ -23,15 +27,26 @@ export const Avatar: React.FC<AvatarProps> = ({
   ring = 'none',
   showOnline = false,
   className = '',
+  disableLongPress = false,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
-  const name = user?.displayName || user?.username || 'R';
-  const initials = name
-    .split(' ')
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((n) => n[0]?.toUpperCase())
-    .join('');
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [user?.avatarUrl]);
+
+  const dpPreview = useOptionalDpPreview();
+  const longPressProps =
+    !disableLongPress && user && dpPreview ? dpPreview.bindLongPress(user) : {};
+
+  const name = String(user?.displayName || user?.username || 'R');
+  const initials =
+    name
+      .split(' ')
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((n) => n[0]?.toUpperCase())
+      .join('') || 'R';
 
   const ringWrapper =
     ring === 'unseen'
@@ -40,8 +55,15 @@ export const Avatar: React.FC<AvatarProps> = ({
         ? 'p-[2px] bg-zinc-300 dark:bg-zinc-700 rounded-full'
         : '';
 
+  const isTrulyOnline = showOnline && isUserTrulyOnline(user);
+
   return (
-    <div className={`relative inline-flex shrink-0 ${ringWrapper} ${className}`}>
+    <div
+      className={`relative inline-flex shrink-0 select-none ${ringWrapper} ${className} ${
+        !disableLongPress && user ? 'cursor-pointer active:scale-95 transition-transform' : ''
+      }`}
+      {...longPressProps}
+    >
       <div
         className={`${SIZE_MAP[size]} rounded-full overflow-hidden flex items-center justify-center font-display font-bold text-white select-none ${
           ring !== 'none' ? 'ring-2 ring-white dark:ring-zinc-950' : 'border border-zinc-200 dark:border-zinc-800'
@@ -54,19 +76,21 @@ export const Avatar: React.FC<AvatarProps> = ({
             alt={name}
             referrerPolicy="no-referrer"
             onError={() => setImgFailed(true)}
-            className="w-full h-full object-cover"
+            className="w-full h-full object-cover pointer-events-none"
+            draggable={false}
           />
         ) : (
-          <span>{initials}</span>
+          <span className="pointer-events-none">{initials}</span>
         )}
       </div>
 
-      {showOnline && user?.isOnline && (
+      {isTrulyOnline && (
         <span
           aria-label="Online"
-          className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-zinc-950"
+          className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-zinc-950 pointer-events-none"
         />
       )}
     </div>
   );
 };
+

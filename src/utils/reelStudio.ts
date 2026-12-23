@@ -3,10 +3,9 @@ export type ReelFilterId =
   | 'vivid'
   | 'warm'
   | 'cool'
-  | 'noir'
-  | 'retro'
-  | 'fade'
-  | 'cinema';
+  | 'mono'
+  | 'vintage'
+  | 'fade';
 
 export interface ReelFilterDef {
   id: ReelFilterId;
@@ -35,9 +34,9 @@ export const REEL_FILTERS: ReelFilterDef[] = [
   {
     id: 'vivid',
     name: 'Vivid',
-    brightness: 1.05,
-    contrast: 1.16,
-    saturate: 1.44,
+    brightness: 1,
+    contrast: 1.1,
+    saturate: 1.4,
     sepia: 0,
     grayscale: 0,
     hueRotate: 0,
@@ -46,10 +45,10 @@ export const REEL_FILTERS: ReelFilterDef[] = [
   {
     id: 'warm',
     name: 'Warm',
-    brightness: 1.04,
+    brightness: 1,
     contrast: 1.05,
-    saturate: 1.22,
-    sepia: 0.22,
+    saturate: 1.25,
+    sepia: 0.3,
     grayscale: 0,
     hueRotate: 0,
     swatchBackground: 'linear-gradient(135deg, #fed7aa 0%, #ea580c 100%)',
@@ -58,18 +57,18 @@ export const REEL_FILTERS: ReelFilterDef[] = [
     id: 'cool',
     name: 'Cool',
     brightness: 1.02,
-    contrast: 1.08,
-    saturate: 1.08,
+    contrast: 1,
+    saturate: 1.15,
     sepia: 0,
     grayscale: 0,
-    hueRotate: -12,
+    hueRotate: 190,
     swatchBackground: 'linear-gradient(135deg, #7dd3fc 0%, #2563eb 100%)',
   },
   {
-    id: 'noir',
-    name: 'Noir',
-    brightness: 0.96,
-    contrast: 1.38,
+    id: 'mono',
+    name: 'Mono',
+    brightness: 1,
+    contrast: 1.25,
     saturate: 1,
     sepia: 0,
     grayscale: 1,
@@ -77,37 +76,26 @@ export const REEL_FILTERS: ReelFilterDef[] = [
     swatchBackground: 'linear-gradient(135deg, #52525b 0%, #09090b 100%)',
   },
   {
-    id: 'retro',
-    name: 'Retro',
-    brightness: 0.98,
-    contrast: 1.16,
-    saturate: 1.16,
-    sepia: 0.34,
+    id: 'vintage',
+    name: 'Vintage',
+    brightness: 1.05,
+    contrast: 0.95,
+    saturate: 1,
+    sepia: 0.4,
     grayscale: 0,
-    hueRotate: -6,
+    hueRotate: 0,
     swatchBackground: 'linear-gradient(135deg, #fde68a 0%, #b45309 100%)',
   },
   {
     id: 'fade',
     name: 'Fade',
     brightness: 1.1,
-    contrast: 0.84,
-    saturate: 0.82,
-    sepia: 0.08,
+    contrast: 0.85,
+    saturate: 0.9,
+    sepia: 0,
     grayscale: 0,
     hueRotate: 0,
     swatchBackground: 'linear-gradient(135deg, #f5f5f4 0%, #cbd5e1 100%)',
-  },
-  {
-    id: 'cinema',
-    name: 'Cinema',
-    brightness: 0.96,
-    contrast: 1.24,
-    saturate: 0.92,
-    sepia: 0.12,
-    grayscale: 0,
-    hueRotate: 4,
-    swatchBackground: 'linear-gradient(135deg, #1e293b 0%, #7c2d12 100%)',
   },
 ];
 
@@ -142,6 +130,27 @@ export interface ReelMusicPreset {
 }
 
 export const REEL_MUSIC_PRESETS: ReelMusicPreset[] = [
+  {
+    id: 'midnight-lofi',
+    title: 'Midnight Lo-Fi',
+    artist: 'Rise Studio',
+    bpm: 88,
+    notes: [220.0, 261.63, 329.63, 392.0],
+  },
+  {
+    id: 'golden-hour',
+    title: 'Golden Hour',
+    artist: 'Rise Beats',
+    bpm: 108,
+    notes: [293.66, 369.99, 440.0, 554.37],
+  },
+  {
+    id: 'epic-horizon',
+    title: 'Epic Horizon',
+    artist: 'Rise Sound',
+    bpm: 122,
+    notes: [196.0, 246.94, 293.66, 392.0],
+  },
   {
     id: 'sunrise-lofi',
     title: 'Sunrise Lo-Fi',

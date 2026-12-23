@@ -1,6 +1,6 @@
 {
   "name": "Rise",
-  "description": "Rise is a modern, mobile-first social media application for sharing visual posts, short-form reels, ephemeral stories, and direct messages.",
+  "description": "Rise is a modern, visual-first creator community for sharing photo posts, short-form reels, 24-hour stories, direct messages, and HD audio and video calls.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

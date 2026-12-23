@@ -12,6 +12,8 @@ interface NotificationsModalProps {
   onClose: () => void;
   onMarkAllRead: () => void;
   onOpenUserProfile?: (userId: string) => void;
+  onAcceptFollowRequest?: (actorId: string) => Promise<void>;
+  onDeclineFollowRequest?: (actorId: string) => Promise<void>;
 }
 
 export const NotificationsModal: React.FC<NotificationsModalProps> = ({
@@ -22,6 +24,8 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
   onClose,
   onMarkAllRead,
   onOpenUserProfile,
+  onAcceptFollowRequest,
+  onDeclineFollowRequest,
 }) => {
   if (!isOpen) return null;
 
@@ -98,9 +102,11 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
               const Icon =
                 item.type === 'like'
                   ? Heart
-                  : item.type === 'follow'
+                  : item.type === 'follow' || item.type === 'follow_request'
                     ? UserPlus
                     : MessageCircle;
+
+              const isFollowRequest = item.type === 'follow_request';
 
               return (
                 <div
@@ -135,12 +141,36 @@ export const NotificationsModal: React.FC<NotificationsModalProps> = ({
                       {item.targetText}
                     </p>
                     <span className="text-xs text-zinc-400">{item.createdAt}</span>
+
+                    {/* Inline Follow Request Action Buttons */}
+                    {isFollowRequest && onAcceptFollowRequest && (
+                      <div className="flex items-center gap-2 mt-2">
+                        <button
+                          type="button"
+                          onClick={() => void onAcceptFollowRequest(item.actorId)}
+                          className="min-h-[30px] px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Accept
+                        </button>
+                        {onDeclineFollowRequest && (
+                          <button
+                            type="button"
+                            onClick={() => void onDeclineFollowRequest(item.actorId)}
+                            className="min-h-[30px] px-3 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300 text-xs font-semibold cursor-pointer"
+                          >
+                            Decline
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <span
                     className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
                       item.type === 'like'
                         ? 'bg-red-100 dark:bg-red-950/60 text-red-600'
-                        : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
+                        : isFollowRequest
+                          ? 'bg-amber-100 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400'
+                          : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300'
                     }`}
                   >
                     <Icon className="w-4 h-4" />

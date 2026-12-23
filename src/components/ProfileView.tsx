@@ -1,9 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  BarChart3,
   Bookmark,
   CheckCircle2,
   Edit3,
+  Eye,
   Film,
   Grid3X3,
   Heart,
@@ -14,18 +16,20 @@ import {
   Play,
   Settings,
   Share2,
+  ShieldCheck,
   Sun,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { uploadToCloudinary } from '../services/storageService';
-import { AccountType, PostItem, ReelItem, ThemeMode, UserProfile } from '../types/rise';
+import { AccountType, PostItem, PrivacyAudience, ReelItem, ThemeMode, UserProfile } from '../types/rise';
+import { formatCompactNumber, formatViewsLabel } from '../utils/formatters';
 import { Avatar } from './Avatar';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import { MediaRenderer } from './MediaRenderer';
 import { SettingsView } from './SettingsView';
-import { VerifiedBadge, isUserAdmin } from './VerifiedBadge';
+import { GoldTickIcon, VerifiedBadge, isUserAdmin } from './VerifiedBadge';
 
 interface ProfileViewProps {
   currentUser: UserProfile;
@@ -44,6 +48,9 @@ interface ProfileViewProps {
   onUpdateSettings: (patch: {
     accountType?: AccountType;
     isPrivate?: boolean;
+    requireFollowApproval?: boolean;
+    allowMessagesFrom?: PrivacyAudience;
+    allowCommentsFrom?: PrivacyAudience;
     notificationsEnabled?: boolean;
   }) => Promise<void>;
   onToggleLikePost: (post: PostItem) => void;
@@ -56,6 +63,11 @@ interface ProfileViewProps {
   onDeletePost: (post: PostItem) => Promise<void>;
   onDeleteReel: (reel: ReelItem) => Promise<void>;
   onOpenReel?: (reelsList: ReelItem[], selectedReelId: string, selectedIndex: number) => void;
+  onOpenFollowList?: (user: UserProfile, listType: 'followers' | 'following') => void;
+  onOpenProfessionalDashboard?: () => void;
+  onOpenAdminPanel?: () => void;
+  showSettings?: boolean;
+  onSetShowSettings?: (open: boolean) => void;
   onLogout: () => void;
 }
 
@@ -80,10 +92,21 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onDeletePost,
   onDeleteReel,
   onOpenReel,
+  onOpenFollowList,
+  onOpenProfessionalDashboard,
+  onOpenAdminPanel,
+  showSettings: controlledShowSettings,
+  onSetShowSettings,
   onLogout,
 }) => {
   const [activeTab, setActiveTab] = useState<ProfileTab>('posts');
-  const [showSettings, setShowSettings] = useState(false);
+  const [internalShowSettings, setInternalShowSettings] = useState(false);
+  const showSettings =
+    controlledShowSettings !== undefined ? controlledShowSettings : internalShowSettings;
+  const setShowSettings = (open: boolean) => {
+    setInternalShowSettings(open);
+    onSetShowSettings?.(open);
+  };
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isUploadingAvatar, setIsUploadingAvatar] = useState(false);
@@ -117,6 +140,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     () => posts.find((p) => p.id === previewPostId) || null,
     [posts, previewPostId]
   );
+
+  const thirtyDayViews = useMemo(() => {
+    const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    return (
+      myPosts
+        .filter((p) => (p.createdAtMs || 0) >= cutoff)
+        .reduce((s, p) => s + (p.viewsCount || 0), 0) +
+      myReels
+        .filter((r) => (r.createdAtMs || 0) >= cutoff)
+        .reduce((s, r) => s + (r.viewsCount || 0), 0)
+    );
+  }, [myPosts, myReels]);
 
   const openEditModal = () => {
     setEditUsername(currentUser.username);
@@ -205,6 +240,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           onOpenEditProfile={openEditModal}
           onUpdateAccountType={(accountType) => onUpdateSettings({ accountType })}
           onTogglePrivacy={(isPrivate) => onUpdateSettings({ isPrivate })}
+          onUpdatePrivacyPreferences={(prefs) => onUpdateSettings(prefs)}
           onToggleNotifications={(notificationsEnabled) =>
             onUpdateSettings({ notificationsEnabled })
           }
@@ -213,6 +249,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           onToggleSaveReel={onToggleSaveReel}
           onOpenPostPreview={(post) => openPostPreview(post.id)}
           onOpenReelPreview={onOpenReel}
+          onOpenProfessionalDashboard={onOpenProfessionalDashboard}
+          onOpenAdminPanel={onOpenAdminPanel}
           onClearHistory={onClearHistory}
           onLogout={onLogout}
         />
@@ -253,6 +291,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </div>
                 <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-0.5 flex items-center gap-1.5">
                   <span>@{currentUser.username}</span>
+                  <VerifiedBadge user={currentUser} size="xs" />
                   {currentUser.isPrivate && (
                     <span className="inline-flex items-center gap-1 text-[11px] text-zinc-400">
                       <Lock className="w-3 h-3" />
@@ -299,18 +338,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 </span>
                 <span className="text-xs text-zinc-500 dark:text-zinc-400 ml-1.5">Posts</span>
               </div>
-              <div>
-                <span className="font-display text-lg font-bold tabular-nums text-zinc-950 dark:text-zinc-50">
+              <button
+                type="button"
+                onClick={() => onOpenFollowList?.(currentUser, 'followers')}
+                className="text-left cursor-pointer group/stat hover:opacity-85 transition-opacity"
+              >
+                <span className="font-display text-lg font-bold tabular-nums text-zinc-950 dark:text-zinc-50 group-hover/stat:underline">
                   {currentUser.followersCount.toLocaleString()}
                 </span>
                 <span className="text-xs text-zinc-500 dark:text-zinc-400 ml-1.5">Followers</span>
-              </div>
-              <div>
-                <span className="font-display text-lg font-bold tabular-nums text-zinc-950 dark:text-zinc-50">
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenFollowList?.(currentUser, 'following')}
+                className="text-left cursor-pointer group/stat hover:opacity-85 transition-opacity"
+              >
+                <span className="font-display text-lg font-bold tabular-nums text-zinc-950 dark:text-zinc-50 group-hover/stat:underline">
                   {currentUser.followingCount.toLocaleString()}
                 </span>
                 <span className="text-xs text-zinc-500 dark:text-zinc-400 ml-1.5">Following</span>
-              </div>
+              </button>
             </div>
 
             <p className="text-sm text-zinc-700 dark:text-zinc-300 leading-relaxed max-w-xl">
@@ -319,6 +366,88 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         </div>
       </section>
+
+      {/* Admin Panel Card (Owner / Admin Only) */}
+      {isUserAdmin(currentUser) && onOpenAdminPanel && (
+        <section
+          onClick={onOpenAdminPanel}
+          className="bg-gradient-to-r from-amber-500/10 via-white to-slate-100 dark:from-amber-950/35 dark:via-zinc-900 dark:to-slate-900/60 border border-amber-300/70 dark:border-amber-700/50 hover:border-amber-400 rounded-2xl sm:rounded-3xl p-4 sm:p-5 flex items-center justify-between gap-4 transition-all shadow-sm cursor-pointer group"
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-amber-500/15 border border-amber-400/40 flex items-center justify-center shrink-0 group-hover:scale-105 transition-transform">
+              <GoldTickIcon size="md" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h3 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50 truncate">
+                  Admin Panel · Verification Badges
+                </h3>
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-700 dark:text-amber-300">
+                  Admin
+                </span>
+              </div>
+              <p className="text-xs text-zinc-600 dark:text-zinc-400 truncate mt-0.5">
+                Assign, switch, or remove Blue Tick and Silver VIP Tick badges
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenAdminPanel();
+            }}
+            className="min-h-[38px] px-3.5 rounded-xl bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 hover:bg-amber-600 dark:hover:bg-amber-400 hover:text-white dark:hover:text-zinc-950 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Manage Users</span>
+          </button>
+        </section>
+      )}
+
+      {/* Instagram-Style Professional Creator Dashboard Card */}
+      {onOpenProfessionalDashboard && (
+        <section
+          onClick={onOpenProfessionalDashboard}
+          className="bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:border-zinc-300 dark:hover:border-zinc-700 rounded-2xl sm:rounded-3xl p-4 sm:p-5 flex items-center justify-between gap-4 transition-all shadow-sm cursor-pointer group"
+        >
+          <div className="flex items-center gap-3.5 min-w-0">
+            <div className="w-10 h-10 rounded-2xl bg-red-600/10 text-red-600 dark:text-red-400 flex items-center justify-center shrink-0 border border-red-500/20 group-hover:scale-105 transition-transform">
+              <BarChart3 className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h3 className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50 truncate">
+                  Professional dashboard
+                </h3>
+                {currentUser.accountType === 'professional' && (
+                  <span className="px-1.5 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-red-50 dark:bg-red-950/60 text-red-600 dark:text-red-400">
+                    Pro
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate mt-0.5">
+                {currentUser.followersCount > 0 || thirtyDayViews > 0
+                  ? `${currentUser.followersCount.toLocaleString()} ${
+                      currentUser.followersCount === 1 ? 'follower' : 'followers'
+                    } · ${formatCompactNumber(thirtyDayViews)} views (30d)`
+                  : 'Track followers, views, and content performance'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenProfessionalDashboard();
+            }}
+            className="min-h-[38px] px-3.5 rounded-xl bg-zinc-100 dark:bg-zinc-800 hover:bg-red-600 hover:text-white dark:hover:bg-red-600 text-zinc-800 dark:text-zinc-200 text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>View Insights</span>
+          </button>
+        </section>
+      )}
 
       {/* Tabs: Posts / Reels / Saved */}
       <div className="space-y-4">
@@ -385,16 +514,21 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     mediaUrl={post.mediaUrl}
                     mediaType={post.mediaType}
                     visualVariant={post.visualVariant}
+                    cssFilter={post.cssFilter}
                     alt={post.caption}
                     className="group-hover:scale-105 transition-transform duration-300"
                   />
-                  <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-4 text-white text-sm font-semibold">
+                  <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3 text-white text-xs font-semibold">
                     <span className="flex items-center gap-1 tabular-nums">
-                      <Heart className="w-4 h-4 fill-white" />
+                      <Eye className="w-3.5 h-3.5" />
+                      {formatCompactNumber(post.viewsCount || 0)}
+                    </span>
+                    <span className="flex items-center gap-1 tabular-nums">
+                      <Heart className="w-3.5 h-3.5 fill-white" />
                       {post.likesCount}
                     </span>
                     <span className="flex items-center gap-1 tabular-nums">
-                      <MessageCircle className="w-4 h-4 fill-white" />
+                      <MessageCircle className="w-3.5 h-3.5 fill-white" />
                       {post.commentsCount}
                     </span>
                   </div>
@@ -438,11 +572,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     <span className="absolute top-2.5 left-2.5 w-7 h-7 rounded-full bg-black/55 backdrop-blur-sm text-white flex items-center justify-center pointer-events-none">
                       <Play className="w-3.5 h-3.5 fill-white ml-0.5" />
                     </span>
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent flex flex-col justify-end p-3 text-white pointer-events-none">
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-transparent to-transparent flex flex-col justify-end p-3 text-white pointer-events-none">
                       <p className="text-xs line-clamp-2 font-medium">{reel.caption}</p>
-                      <span className="text-[11px] text-zinc-300 mt-1 tabular-nums">
-                        {reel.likesCount.toLocaleString()} likes
-                      </span>
+                      <div className="flex items-center gap-2 mt-1 text-[11px] text-zinc-300 tabular-nums">
+                        <span className="flex items-center gap-1 font-semibold text-white">
+                          <Eye className="w-3 h-3 text-red-400" />
+                          {formatViewsLabel(reel.viewsCount || 0)}
+                        </span>
+                        <span>·</span>
+                        <span>{reel.likesCount.toLocaleString()} likes</span>
+                      </div>
                     </div>
                   </button>
                   {reel.authorId === currentUser.id && (
@@ -486,6 +625,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     mediaUrl={post.mediaUrl}
                     mediaType={post.mediaType}
                     visualVariant={post.visualVariant}
+                    cssFilter={post.cssFilter}
                     alt={post.caption}
                   />
                 </button>
@@ -683,6 +823,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 mediaUrl={previewPost.mediaUrl}
                 mediaType={previewPost.mediaType}
                 visualVariant={previewPost.visualVariant}
+                cssFilter={previewPost.cssFilter}
                 alt={previewPost.caption}
                 videoControls
               />

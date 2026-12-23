@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { getAuth, setPersistence, browserLocalPersistence } from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -31,6 +31,11 @@ export const db = databaseId
   : initializeFirestore(app, firestoreSettings);
 
 export const auth = getAuth(app);
+
+// Explicitly configure local persistence for session survival across Android app restarts
+void setPersistence(auth, browserLocalPersistence).catch((err) => {
+  console.warn('[Rise Auth] Persistence configuration notice:', err);
+});
 
 export enum OperationType {
   CREATE = 'create',

@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
+  Calendar,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -8,10 +10,13 @@ import {
   MailCheck,
   Moon,
   RefreshCw,
+  ShieldAlert,
   Sun,
 } from 'lucide-react';
 import { authService } from '../services/authService';
+import { ANDROID_PACKAGE_NAME, GOOGLE_WEB_CLIENT_ID, firebaseConfig } from '../services/config';
 import { ThemeMode } from '../types/rise';
+import { calculateAgeFromDob } from './AgeVerificationScreen';
 import { RiseLogo } from './RiseLogo';
 
 interface AuthScreenProps {
@@ -37,20 +42,98 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
+  const [dateOfBirth, setDateOfBirth] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const handleGoogleSignIn = async () => {
-    setError('');
-    setStatusMessage('');
-    setIsSubmitting(true);
+  const calculatedAge = dateOfBirth ? calculateAgeFromDob(dateOfBirth) : null;
+  const isUnder18 = calculatedAge !== null && calculatedAge < 18;
+
+  const [isGoogleSigningIn, setIsGoogleSigningIn] = useState(false);
+  const [showConfigHelp, setShowConfigHelp] = useState(false);
+  const [canOfferRedirectRetry, setCanOfferRedirectRetry] = useState(false);
+
+  const isInIframe = (() => {
     try {
-      await authService.loginWithGoogle();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to sign in with Google.');
+      return typeof window !== 'undefined' && window.self !== window.top;
+    } catch {
+      return true;
+    }
+  })();
+
+  const handleGoogleError = (err: unknown) => {
+    setStatusMessage('');
+    const msg = err instanceof Error ? err.message : String(err || 'Unable to sign in with Google.');
+    setError(msg);
+    const shouldShowHelp =
+      msg.includes('DEVELOPER_ERROR') ||
+      msg.includes('Configuration Mismatch') ||
+      msg.includes('auth/unauthorized-domain') ||
+      msg.includes('auth/operation-not-supported-in-this-environment') ||
+      msg.includes('auth/popup-blocked') ||
+      msg.includes('auth/popup-timeout') ||
+      msg.includes('auth/timeout') ||
+      msg.includes('auth/redirect-timeout');
+    setShowConfigHelp(shouldShowHelp);
+    setCanOfferRedirectRetry(
+      !isInIframe &&
+        (msg.includes('auth/popup-blocked') ||
+          msg.includes('auth/popup-timeout') ||
+          msg.includes('auth/cancelled-popup-request'))
+    );
+  };
+
+  // Initialize Google Identity Services (GIS) on mount and listen for any redirect errors
+  useEffect(() => {
+    const cleanupGsi = authService.initializeGoogleIdentityServices(
+      (_user) => {
+        setError('');
+        setStatusMessage('Google Sign-In verified! Loading your Rise account...');
+      },
+      (err) => {
+        console.warn('[Rise Auth GSI notice]', err.message);
+      }
+    );
+
+    const unsubscribeRedirectErr = authService.subscribeRedirectError((redirectErr) => {
+      if (redirectErr) {
+        handleGoogleError(new Error(redirectErr));
+      }
+    });
+
+    return () => {
+      cleanupGsi();
+      unsubscribeRedirectErr();
+    };
+  }, []);
+
+  const handleGoogleSignIn = async (useRedirectOnly = false) => {
+    if (isGoogleSigningIn || isSubmitting) return;
+    setError('');
+    setShowConfigHelp(false);
+    setCanOfferRedirectRetry(false);
+    setStatusMessage(
+      useRedirectOnly ? 'Redirecting to Google account picker...' : 'Opening Google account picker...'
+    );
+    setIsGoogleSigningIn(true);
+    setIsSubmitting(true);
+
+    try {
+      const result = useRedirectOnly
+        ? await authService.loginWithGoogleRedirect()
+        : await authService.loginWithGoogle();
+
+      if (result.status === 'redirecting') {
+        setStatusMessage('Redirecting to Google account picker...');
+      } else {
+        setStatusMessage('Google Sign-In verified! Checking profile status...');
+      }
+    } catch (err: unknown) {
+      handleGoogleError(err);
     } finally {
+      setIsGoogleSigningIn(false);
       setIsSubmitting(false);
     }
   };
@@ -59,6 +142,19 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     e.preventDefault();
     setError('');
     setStatusMessage('');
+
+    if (mode === 'signup') {
+      if (!dateOfBirth) {
+        setError('Please enter your Date of Birth. Rise requires 18+ age verification.');
+        return;
+      }
+      const age = calculateAgeFromDob(dateOfBirth);
+      if (age === null || age < 18) {
+        setError('18+ Only: You must be at least 18 years old to create an account on Rise.');
+        return;
+      }
+    }
+
     setIsSubmitting(true);
 
     try {
@@ -70,6 +166,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           username,
           displayName,
           password,
+          dateOfBirth,
+          isAgeVerified: true,
         });
         setStatusMessage('Account created! Check your inbox to verify your email.');
       }
@@ -136,7 +234,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         <div className="hidden lg:flex lg:col-span-6 flex-col gap-6">
           <div className="relative rounded-3xl overflow-hidden border border-zinc-200 dark:border-zinc-800 bg-zinc-950 aspect-[4/4.3] shadow-xl">
             <img
-              src="/src/assets/images/post_tokyo_rain_1796567386099.jpg"
+              src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='800' height='800' viewBox='0 0 800 800'><rect width='800' height='800' fill='%2309090b'/><circle cx='400' cy='400' r='280' fill='%23dc2626' opacity='0.3'/><text x='400' y='410' fill='%23ffffff' font-family='sans-serif' font-size='32' font-weight='bold' text-anchor='middle'>Tokyo Rain Studio</text></svg>"
               alt="Rise community photography showcase"
               referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
@@ -262,29 +360,38 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               {/* Primary Google Sign-In */}
               <button
                 type="button"
-                onClick={handleGoogleSignIn}
-                disabled={isSubmitting}
+                onClick={() => void handleGoogleSignIn(false)}
+                disabled={isSubmitting || isGoogleSigningIn}
                 className="w-full h-11 rounded-xl bg-zinc-950 dark:bg-white text-white dark:text-zinc-950 hover:bg-zinc-800 dark:hover:bg-zinc-200 font-semibold text-sm flex items-center justify-center gap-2.5 transition-colors cursor-pointer disabled:opacity-60"
               >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#EA4335"
-                    d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                  />
-                  <path
-                    fill="#4285F4"
-                    d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.84z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.88-3.02c-.98.66-2.23 1.06-3.4 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                  />
-                </svg>
-                <span>Continue with Google</span>
+                {isGoogleSigningIn ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin text-red-500" />
+                    <span>Connecting to Google...</span>
+                  </>
+                ) : (
+                  <>
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="#EA4335"
+                        d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
+                      />
+                      <path
+                        fill="#4285F4"
+                        d="M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.84z"
+                      />
+                      <path
+                        fill="#FBBC05"
+                        d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z"
+                      />
+                      <path
+                        fill="#34A853"
+                        d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.88-3.02c-.98.66-2.23 1.06-3.4 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
+                      />
+                    </svg>
+                    <span>Continue with Google</span>
+                  </>
+                )}
               </button>
 
               <div className="my-5 flex items-center gap-3">
@@ -334,7 +441,52 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                   role="alert"
                   className="mb-4 px-3.5 py-2.5 rounded-xl bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 text-red-700 dark:text-red-300 text-xs leading-relaxed"
                 >
-                  {error}
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <div className="space-y-1.5 min-w-0 flex-1">
+                      <p className="font-medium break-words">{error}</p>
+                      {canOfferRedirectRetry && (
+                        <button
+                          type="button"
+                          onClick={() => void handleGoogleSignIn(true)}
+                          disabled={isSubmitting || isGoogleSigningIn}
+                          className="mt-1 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>Try Redirect Sign-In Instead</span>
+                        </button>
+                      )}
+                      {(error.includes('DEVELOPER_ERROR') || showConfigHelp) && (
+                        <div className="mt-2 pt-2 border-t border-red-200 dark:border-red-800 text-[11px] text-zinc-700 dark:text-zinc-300 space-y-1">
+                          <p className="font-semibold text-red-600 dark:text-red-400">
+                            Firebase / Google Cloud Verification Checklist:
+                          </p>
+                          <p className="break-all">
+                            Origin:{' '}
+                            <code className="font-mono font-semibold">
+                              {typeof window !== 'undefined' ? window.location.hostname : 'unknown'}
+                            </code>
+                          </p>
+                          <p className="break-all">
+                            Project / Auth:{' '}
+                            <code className="font-mono font-semibold">
+                              {firebaseConfig.projectId} / {firebaseConfig.authDomain}
+                            </code>
+                          </p>
+                          <p className="break-all">
+                            Android App: <code className="font-mono font-semibold">{ANDROID_PACKAGE_NAME}</code>
+                          </p>
+                          <p className="break-all">
+                            Web Client ID:{' '}
+                            <code className="font-mono text-[10px]">{GOOGLE_WEB_CLIENT_ID}</code>
+                          </p>
+                          <p className="text-[10px] text-zinc-500 dark:text-zinc-400">
+                            Check Firebase Console &rarr; Authentication &rarr; Sign-in method (Google enabled) &amp; Authorized domains, and add release SHA-1 / SHA-256 for Android builds.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -431,6 +583,50 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     <p className="text-[11px] text-zinc-400 -mt-1">
                       Username allows lowercase letters, numbers, underscore (_), and dot (.).
                     </p>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label
+                          htmlFor="signup-dob"
+                          className="block text-xs font-medium text-zinc-600 dark:text-zinc-400"
+                        >
+                          Date of Birth <span className="text-red-500">*</span>
+                        </label>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-red-600 dark:text-red-400">
+                          18+ Only
+                        </span>
+                      </div>
+                      <div className="relative">
+                        <Calendar className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="signup-dob"
+                          type="date"
+                          value={dateOfBirth}
+                          max={new Date().toISOString().split('T')[0]}
+                          onChange={(e) => {
+                            setDateOfBirth(e.target.value);
+                            setError('');
+                          }}
+                          className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-950 dark:text-zinc-50 focus:outline-none focus:ring-2 focus:ring-red-600"
+                          required
+                        />
+                      </div>
+                      {isUnder18 ? (
+                        <p className="text-[11px] text-red-600 dark:text-red-400 font-semibold mt-1 flex items-center gap-1">
+                          <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                          <span>Must be 18+ to join ({calculatedAge} years old calculated).</span>
+                        </p>
+                      ) : calculatedAge !== null && calculatedAge >= 18 ? (
+                        <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium mt-1 flex items-center gap-1">
+                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Age verified: {calculatedAge} years old (eligible).</span>
+                        </p>
+                      ) : (
+                        <p className="text-[11px] text-zinc-400 mt-1">
+                          Mandatory age verification. Rise is an 18+ creator community.
+                        </p>
+                      )}
+                    </div>
                   </>
                 )}
 
@@ -453,7 +649,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                     />
                     <button
                       type="button"
-                      onClick={() => setShowPassword((prev) => !prev)}
+                      onClick={() => setShowPassword((prev: boolean) => !prev)}
                       aria-label={showPassword ? 'Hide password' : 'Show password'}
                       className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[38px] min-w-[38px] flex items-center justify-center text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
                     >
@@ -464,10 +660,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
                 <button
                   type="submit"
-                  disabled={isSubmitting}
-                  className="w-full h-11 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.99] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-60 cursor-pointer"
+                  disabled={isSubmitting || (mode === 'signup' && (isUnder18 || !dateOfBirth))}
+                  className="w-full h-11 rounded-xl bg-red-600 hover:bg-red-700 active:scale-[0.99] text-white font-semibold text-sm flex items-center justify-center gap-2 transition-all disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
                 >
-                  <span>{mode === 'login' ? 'Log In' : 'Create Account'}</span>
+                  <span>{mode === 'login' ? 'Log In' : 'Create Account (18+)'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </form>

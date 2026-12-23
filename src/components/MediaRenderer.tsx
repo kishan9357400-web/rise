@@ -13,9 +13,14 @@ interface MediaRendererProps {
   isPlaying?: boolean;
   isMuted?: boolean;
   videoControls?: boolean;
+  loop?: boolean;
   cssFilter?: string;
   aspectMode?: ReelAspectMode;
   playbackSpeed?: number;
+  onMediaLoadedMetadata?: (duration: number) => void;
+  onMediaTimeUpdate?: (currentTime: number, duration: number) => void;
+  onMediaEnded?: () => void;
+  onAutoplayMutedFallback?: () => void;
 }
 
 const EditorialGraphic: React.FC<{ variant?: EditorialVisualVariant; alt: string }> = ({
@@ -140,14 +145,21 @@ export const MediaRenderer: React.FC<MediaRendererProps> = ({
   isPlaying = true,
   isMuted,
   videoControls = false,
+  loop = true,
   cssFilter,
   aspectMode = 'cover',
   playbackSpeed = 1,
+  onMediaLoadedMetadata,
+  onMediaTimeUpdate,
+  onMediaEnded,
+  onAutoplayMutedFallback,
 }) => {
   const [failed, setFailed] = useState(false);
   const [retryKey, setRetryKey] = useState(0);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const onAutoplayMutedFallbackRef = useRef(onAutoplayMutedFallback);
+  onAutoplayMutedFallbackRef.current = onAutoplayMutedFallback;
 
   useEffect(() => {
     setFailed(false);
@@ -172,7 +184,11 @@ export const MediaRenderer: React.FC<MediaRendererProps> = ({
     video.playbackRate = playbackSpeed > 0 ? playbackSpeed : 1;
     if (isPlaying) {
       video.play().catch(() => {
-        // Ignore browser autoplay rejection until user interacts
+        if (!video.muted) {
+          video.muted = true;
+          onAutoplayMutedFallbackRef.current?.();
+          video.play().catch(() => {});
+        }
       });
     } else {
       video.pause();
@@ -256,8 +272,20 @@ export const MediaRenderer: React.FC<MediaRendererProps> = ({
                 key={retryKey}
                 ref={audioRef}
                 controls
+                loop={loop}
                 preload="metadata"
                 src={mediaUrl}
+                onLoadedMetadata={(e) => {
+                  const d = e.currentTarget.duration;
+                  if (Number.isFinite(d) && d > 0) onMediaLoadedMetadata?.(d);
+                }}
+                onTimeUpdate={(e) => {
+                  const a = e.currentTarget;
+                  if (Number.isFinite(a.duration) && a.duration > 0) {
+                    onMediaTimeUpdate?.(a.currentTime, a.duration);
+                  }
+                }}
+                onEnded={() => onMediaEnded?.()}
                 onError={() => setFailed(true)}
                 className="w-full h-10 rounded-lg"
               >
@@ -288,16 +316,33 @@ export const MediaRenderer: React.FC<MediaRendererProps> = ({
           }
           autoPlay={isPlaying}
           controls={videoControls}
-          loop
+          loop={loop}
           muted={effectiveMuted}
           playsInline
           preload="auto"
+          onLoadedMetadata={(e) => {
+            const d = e.currentTarget.duration;
+            if (Number.isFinite(d) && d > 0) onMediaLoadedMetadata?.(d);
+          }}
+          onTimeUpdate={(e) => {
+            const v = e.currentTarget;
+            if (Number.isFinite(v.duration) && v.duration > 0) {
+              onMediaTimeUpdate?.(v.currentTime, v.duration);
+            }
+          }}
+          onEnded={() => onMediaEnded?.()}
           onCanPlay={() => {
             const video = videoRef.current;
             if (video && isPlaying) {
               video.muted = effectiveMuted;
               video.playbackRate = playbackSpeed > 0 ? playbackSpeed : 1;
-              video.play().catch(() => {});
+              video.play().catch(() => {
+                if (!video.muted) {
+                  video.muted = true;
+                  onAutoplayMutedFallbackRef.current?.();
+                  video.play().catch(() => {});
+                }
+              });
             }
           }}
           onClick={videoControls ? (e) => e.stopPropagation() : undefined}

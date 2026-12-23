@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Camera,
   CheckCircle2,
   Film,
   Loader2,
@@ -25,6 +26,12 @@ import {
   buildReelCssFilter,
   createPresetTrackWavFile,
 } from '../utils/reelStudio';
+import { QUICK_STUDIO_SAMPLES, QuickStudioSample } from '../utils/cameraFallback';
+import { CapturedMediaFile, LiveCameraRecorder } from './LiveCameraRecorder';
+import { MusicSelectorModal, SelectedMusicTrack } from './MusicSelectorModal';
+import { PermissionsCameraBanner } from './PermissionsCameraBanner';
+
+const REEL_STUDIO_SAMPLES = QUICK_STUDIO_SAMPLES.filter((s) => Boolean(s.mediaUrl));
 
 export interface ReelPublishPayload {
   mediaUrl?: string;
@@ -32,6 +39,7 @@ export interface ReelPublishPayload {
   caption: string;
   audioLabel: string;
   musicUrl?: string;
+  musicStartSec?: number;
   musicVolume?: number;
   filterName?: string;
   cssFilter?: string;
@@ -44,37 +52,73 @@ export interface ReelPublishPayload {
 interface ReelComposerProps {
   onPublishReel: (payload: ReelPublishPayload) => Promise<void>;
   onDone: () => void;
+  onDiscard?: () => void;
+  initialMediaUrl?: string;
+  initialMediaType?: MediaType;
+  initialFileName?: string | null;
+  initialIsUploading?: boolean;
+  initialFilterId?: ReelFilterId;
+  initialMusicTrack?: SelectedMusicTrack | null;
 }
 
 type EditorTab = 'music' | 'filters' | 'edit';
 
 const SPEED_OPTIONS = [0.5, 1, 1.25, 1.5, 2];
 
-export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDone }) => {
+export const ReelComposer: React.FC<ReelComposerProps> = ({
+  onPublishReel,
+  onDone,
+  onDiscard,
+  initialMediaUrl = '',
+  initialMediaType = 'video',
+  initialFileName = null,
+  initialIsUploading = false,
+  initialFilterId = 'normal',
+  initialMusicTrack = null,
+}) => {
+  const hasValidInitialUrl = Boolean(initialMediaUrl && !initialMediaUrl.startsWith('data:image/svg+xml'));
   // Device media state (no AI sample photos or templates)
-  const [localPreviewUrl, setLocalPreviewUrl] = useState<string>('');
-  const [cloudMediaUrl, setCloudMediaUrl] = useState<string>('');
-  const [mediaType, setMediaType] = useState<MediaType>('video');
-  const [mediaFileName, setMediaFileName] = useState<string>('');
+  const [localPreviewUrl, setLocalPreviewUrl] = useState<string>(
+    hasValidInitialUrl && initialMediaUrl.startsWith('blob:') ? initialMediaUrl : ''
+  );
+  const [cloudMediaUrl, setCloudMediaUrl] = useState<string>(
+    hasValidInitialUrl && !initialMediaUrl.startsWith('blob:') ? initialMediaUrl : ''
+  );
+  const [mediaType, setMediaType] = useState<MediaType>(initialMediaType);
+  const [mediaFileName, setMediaFileName] = useState<string>(initialFileName || '');
   const [durationSec, setDurationSec] = useState<number>(18);
-  const [isUploadingMedia, setIsUploadingMedia] = useState(false);
+  const [isUploadingMedia, setIsUploadingMedia] = useState(initialIsUploading);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
+  const [initialCameraStream, setInitialCameraStream] = useState<MediaStream | null>(null);
 
   // Separate editor tabs
   const [activeTab, setActiveTab] = useState<EditorTab>('filters');
 
   // 1. Music state
-  const [audioLabel, setAudioLabel] = useState('Original Audio · Rise');
+  const [audioLabel, setAudioLabel] = useState(
+    initialMusicTrack?.audioLabel || 'Original Audio · Rise'
+  );
   const [localMusicPreviewUrl, setLocalMusicPreviewUrl] = useState<string>('');
-  const [cloudMusicUrl, setCloudMusicUrl] = useState<string>('');
+  const [cloudMusicUrl, setCloudMusicUrl] = useState<string>(initialMusicTrack?.musicUrl || '');
   const [musicUrlInput, setMusicUrlInput] = useState<string>('');
-  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(null);
+  const [musicStartSec, setMusicStartSec] = useState<number>(
+    initialMusicTrack?.musicStartSec || 0
+  );
+  const [selectedPresetId, setSelectedPresetId] = useState<string | null>(
+    initialMusicTrack?.id || null
+  );
+  const [selectedModalTrack, setSelectedModalTrack] = useState<SelectedMusicTrack | null>(
+    initialMusicTrack
+  );
+  const [showMusicModal, setShowMusicModal] = useState(false);
   const [musicVolume, setMusicVolume] = useState<number>(80);
   const [muteOriginalAudio, setMuteOriginalAudio] = useState<boolean>(false);
   const [isMusicUploading, setIsMusicUploading] = useState<boolean>(false);
   const [isMusicPreviewPlaying, setIsMusicPreviewPlaying] = useState<boolean>(false);
 
   // 2. Filters state
-  const [filterId, setFilterId] = useState<ReelFilterId>('normal');
+  const [filterId, setFilterId] = useState<ReelFilterId>(initialFilterId);
 
   // 3. Custom Edit state
   const [brightness, setBrightness] = useState<number>(100);
@@ -92,6 +136,24 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
   const musicAudioRef = useRef<HTMLAudioElement | null>(null);
   const localMediaBlobRef = useRef<string | null>(null);
   const localMusicBlobRef = useRef<string | null>(null);
+  const initialCameraStreamRef = useRef<MediaStream | null>(null);
+
+  useEffect(() => {
+    initialCameraStreamRef.current = initialCameraStream;
+  }, [initialCameraStream]);
+
+  // Sync incoming background upload from CreateModal when recording/picking from camera screen
+  useEffect(() => {
+    if (!hasValidInitialUrl) return;
+    if (initialMediaUrl.startsWith('blob:')) {
+      setLocalPreviewUrl(initialMediaUrl);
+    } else {
+      setCloudMediaUrl(initialMediaUrl);
+    }
+    setMediaType(initialMediaType);
+    if (initialFileName) setMediaFileName(initialFileName);
+    setIsUploadingMedia(initialIsUploading);
+  }, [hasValidInitialUrl, initialMediaUrl, initialMediaType, initialFileName, initialIsUploading]);
 
   const effectiveMediaPreviewUrl = cloudMediaUrl || localPreviewUrl;
   const effectiveMusicPreviewUrl = localMusicPreviewUrl || cloudMusicUrl || musicUrlInput.trim();
@@ -100,7 +162,16 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
     [filterId, brightness, contrast, saturation]
   );
 
-  // Cleanup blob URLs on unmount
+  const closeCameraCleanly = () => {
+    setCameraOpen(false);
+    if (initialCameraStreamRef.current) {
+      initialCameraStreamRef.current.getTracks().forEach((t) => t.stop());
+      initialCameraStreamRef.current = null;
+    }
+    setInitialCameraStream(null);
+  };
+
+  // Cleanup blob URLs and any active camera stream on unmount
   useEffect(() => {
     return () => {
       if (localMediaBlobRef.current) {
@@ -108,6 +179,10 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
       }
       if (localMusicBlobRef.current) {
         URL.revokeObjectURL(localMusicBlobRef.current);
+      }
+      if (initialCameraStreamRef.current) {
+        initialCameraStreamRef.current.getTracks().forEach((t) => t.stop());
+        initialCameraStreamRef.current = null;
       }
     };
   }, []);
@@ -131,19 +206,25 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
     if (!audio || !effectiveMusicPreviewUrl) return;
     audio.volume = Math.max(0, Math.min(1, musicVolume / 100));
     if (isMusicPreviewPlaying) {
+      if (musicStartSec > 0 && audio.readyState >= 1 && audio.currentTime < musicStartSec) {
+        try {
+          const dur = audio.duration;
+          audio.currentTime = Number.isFinite(dur)
+            ? Math.min(musicStartSec, Math.max(0, dur - 0.5))
+            : musicStartSec;
+        } catch {
+          // ignore seek errors
+        }
+      }
       audio.play().catch(() => {
         setIsMusicPreviewPlaying(false);
       });
     } else {
       audio.pause();
     }
-  }, [effectiveMusicPreviewUrl, musicVolume, isMusicPreviewPlaying]);
+  }, [effectiveMusicPreviewUrl, musicVolume, isMusicPreviewPlaying, musicStartSec]);
 
-  const handleMediaFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
+  const uploadReelMediaFile = async (file: File) => {
     setError('');
     const isVideo =
       file.type.startsWith('video/') || /\.(mp4|webm|mov|m4v|avi|mkv)$/i.test(file.name);
@@ -178,6 +259,60 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
     setIsUploadingMedia(true);
     try {
       const uploaded = await uploadToCloudinary(file);
+      setCloudMediaUrl(uploaded.url);
+      setMediaType(uploaded.mediaType);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unknown error';
+      setError(msg.startsWith('Cloudinary') ? msg : `Upload failed: ${msg}`);
+    } finally {
+      setIsUploadingMedia(false);
+    }
+  };
+
+  const handleMediaFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await uploadReelMediaFile(file);
+  };
+
+  const handleSelectStudioSample = (sample: QuickStudioSample) => {
+    if (!sample.mediaUrl) return;
+    setCameraOpen(false);
+    setError('');
+    if (localMediaBlobRef.current) {
+      URL.revokeObjectURL(localMediaBlobRef.current);
+      localMediaBlobRef.current = null;
+    }
+    setLocalPreviewUrl(sample.mediaUrl);
+    setCloudMediaUrl(sample.mediaUrl);
+    setMediaType('image');
+    setMediaFileName(sample.label);
+    setPlaybackSpeed(1);
+  };
+
+  const handleCameraCapture = async (captured: CapturedMediaFile) => {
+    setCameraOpen(false);
+    setError('');
+    if (localMediaBlobRef.current) {
+      URL.revokeObjectURL(localMediaBlobRef.current);
+    }
+    const objectUrl = URL.createObjectURL(captured.file);
+    localMediaBlobRef.current = objectUrl;
+    setLocalPreviewUrl(objectUrl);
+    setCloudMediaUrl('');
+    setMediaType(captured.mediaType);
+    setMediaFileName(captured.file.name);
+    if (captured.durationSec) {
+      setDurationSec(captured.durationSec);
+    }
+    if (captured.mediaType !== 'video') {
+      setPlaybackSpeed(1);
+    }
+
+    setIsUploadingMedia(true);
+    try {
+      const uploaded = await uploadToCloudinary(captured.file);
       setCloudMediaUrl(uploaded.url);
       setMediaType(uploaded.mediaType);
     } catch (err) {
@@ -296,7 +431,16 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
       return;
     }
 
-    const finalMusicUrl = cloudMusicUrl || musicUrlInput.trim() || undefined;
+    const trimmedInputMusicUrl = musicUrlInput.trim();
+    if (
+      trimmedInputMusicUrl &&
+      (!/^https?:\/\/\S+$/i.test(trimmedInputMusicUrl) || trimmedInputMusicUrl.length > 2048)
+    ) {
+      setError('Please enter a valid http:// or https:// audio track URL (max 2048 characters).');
+      return;
+    }
+
+    const finalMusicUrl = cloudMusicUrl || trimmedInputMusicUrl || undefined;
     const selectedFilter = REEL_FILTERS.find((f) => f.id === filterId);
 
     setError('');
@@ -308,6 +452,7 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
         caption: caption.trim(),
         audioLabel: audioLabel.trim() || 'Original Audio · Rise',
         musicUrl: finalMusicUrl,
+        musicStartSec: finalMusicUrl && musicStartSec > 0 ? musicStartSec : undefined,
         musicVolume: finalMusicUrl ? musicVolume : undefined,
         filterName: selectedFilter?.name || 'Normal',
         cssFilter: effectiveCssFilter !== 'none' ? effectiveCssFilter : undefined,
@@ -325,7 +470,7 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
   };
 
   return (
-    <form onSubmit={handleSubmit} className="space-y-4">
+    <form id="reel-composer-publish-form" onSubmit={handleSubmit} className="space-y-4">
       {error && (
         <div
           role="alert"
@@ -343,6 +488,18 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
           src={effectiveMusicPreviewUrl}
           loop
           preload="auto"
+          onLoadedMetadata={(e) => {
+            if (musicStartSec > 0) {
+              try {
+                const dur = e.currentTarget.duration;
+                e.currentTarget.currentTime = Number.isFinite(dur)
+                  ? Math.min(musicStartSec, Math.max(0, dur - 0.5))
+                  : musicStartSec;
+              } catch {
+                // ignore seek failure
+              }
+            }
+          }}
           onEnded={() => setIsMusicPreviewPlaying(false)}
           onError={() => {
             setIsMusicPreviewPlaying(false);
@@ -351,31 +508,79 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
         />
       )}
 
-      {!effectiveMediaPreviewUrl ? (
-        /* Step 1: Direct Device Video/Photo Picker (NO AI templates or sample photos) */
-        <label className="w-full min-h-[260px] rounded-2xl border-2 border-dashed border-zinc-300 dark:border-zinc-700 hover:border-red-500 bg-zinc-50 dark:bg-zinc-950 flex flex-col items-center justify-center p-6 text-center gap-3 cursor-pointer transition-colors">
-          <div className="w-14 h-14 rounded-2xl bg-red-600/10 border border-red-500/30 flex items-center justify-center text-red-600">
-            <Film className="w-7 h-7" />
-          </div>
-          <div className="space-y-1 max-w-xs">
-            <p className="font-display text-base font-bold text-zinc-950 dark:text-zinc-50">
-              Select video or photo from your device
-            </p>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
-              MP4, WebM, MOV, JPG, PNG, or WebP up to 95 MB. Add music, filters, and custom edits next.
-            </p>
-          </div>
-          <span className="mt-1 min-h-[42px] px-5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-2">
-            <Upload className="w-4 h-4" />
-            <span>Choose File</span>
-          </span>
-          <input
-            type="file"
-            accept="video/*,image/*,.mp4,.webm,.mov,.m4v,.jpg,.jpeg,.png,.webp"
-            onChange={handleMediaFileSelect}
-            className="sr-only"
+      {cameraOpen ? (
+        <LiveCameraRecorder
+          mode="reel"
+          initialFacingMode={facingMode}
+          initialStream={initialCameraStream}
+          onFacingModeChange={setFacingMode}
+          onCapture={(captured) => {
+            closeCameraCleanly();
+            void handleCameraCapture(captured);
+          }}
+          onClose={closeCameraCleanly}
+          onFallbackUploadFile={(file) => {
+            closeCameraCleanly();
+            void uploadReelMediaFile(file);
+          }}
+          studioSamples={REEL_STUDIO_SAMPLES}
+          onSelectStudioSample={(sample) => {
+            closeCameraCleanly();
+            handleSelectStudioSample(sample);
+          }}
+        />
+      ) : !effectiveMediaPreviewUrl ? (
+        /* Step 1: Permissions & Direct Camera + Gallery Picker + Quick Studio Samples */
+        <div className="space-y-3">
+          <PermissionsCameraBanner
+            tabType="Reel"
+            facingMode={facingMode}
+            onChangeFacingMode={setFacingMode}
+            isUploading={isUploadingMedia}
+            isCameraOpen={cameraOpen}
+            onCloseCamera={closeCameraCleanly}
+            onLiveStreamReady={(stream, activeFacing) => {
+              setFacingMode(activeFacing);
+              setInitialCameraStream(stream);
+              setCameraOpen(true);
+            }}
+            onSelectFile={(pickedFile) => {
+              closeCameraCleanly();
+              void uploadReelMediaFile(pickedFile);
+            }}
           />
-        </label>
+
+          <div className="w-full rounded-2xl border-2 border-dashed border-zinc-300 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 flex flex-col items-center justify-center p-5 text-center gap-3">
+            <div className="w-12 h-12 rounded-2xl bg-red-600/10 border border-red-500/30 flex items-center justify-center text-red-600">
+              <Film className="w-6 h-6" />
+            </div>
+            <div className="space-y-1 max-w-xs">
+              <p className="font-display text-sm font-bold text-zinc-950 dark:text-zinc-50">
+                Record or choose Reel media
+              </p>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                Tap Open Camera above (or Gallery) to record or pick MP4, WebM, MOV, JPG, PNG up to 95 MB.
+              </p>
+            </div>
+            <div className="w-full pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1.5">
+              <p className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                Quick studio samples
+              </p>
+              <div className="flex flex-wrap items-center justify-center gap-1.5">
+                {REEL_STUDIO_SAMPLES.map((sample) => (
+                  <button
+                    key={sample.label}
+                    type="button"
+                    onClick={() => handleSelectStudioSample(sample)}
+                    className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 hover:border-red-500 text-xs font-medium text-zinc-800 dark:text-zinc-200 cursor-pointer"
+                  >
+                    {sample.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
       ) : (
         /* Step 2: Live Reel Preview + Separate Music / Filters / Custom Edit Controls */
         <div className="space-y-4">
@@ -447,16 +652,26 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
                 ) : null}
                 <span className="truncate">{mediaFileName || 'Device media'}</span>
               </span>
-              <label className="text-red-600 dark:text-red-400 font-semibold hover:underline cursor-pointer shrink-0">
-                Change
-                <input
-                  type="file"
-                  accept="video/*,image/*,.mp4,.webm,.mov,.m4v,.jpg,.jpeg,.png,.webp"
+              <div className="flex items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
                   disabled={isUploadingMedia}
-                  onChange={handleMediaFileSelect}
-                  className="sr-only"
-                />
-              </label>
+                  onClick={() => setCameraOpen(true)}
+                  className="text-zinc-700 dark:text-zinc-300 font-semibold hover:underline cursor-pointer disabled:opacity-50"
+                >
+                  Camera
+                </button>
+                <label className="text-red-600 dark:text-red-400 font-semibold hover:underline cursor-pointer shrink-0">
+                  Change
+                  <input
+                    type="file"
+                    accept="video/*,image/*,.mp4,.webm,.mov,.m4v,.jpg,.jpeg,.png,.webp"
+                    disabled={isUploadingMedia}
+                    onChange={handleMediaFileSelect}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
             </div>
           </div>
 
@@ -503,10 +718,24 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
           {/* Panel 1: Music Controls */}
           {activeTab === 'music' && (
             <div className="p-3.5 rounded-2xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 space-y-3">
+              {/* Music Library & Segment Selector Button */}
+              <button
+                type="button"
+                onClick={() => setShowMusicModal(true)}
+                className="w-full min-h-[40px] px-3 rounded-xl bg-red-600/10 hover:bg-red-600/20 border border-red-500/30 text-red-600 dark:text-red-400 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <Music2 className="w-4 h-4" />
+                <span>
+                  {selectedModalTrack
+                    ? `Track: ${selectedModalTrack.title} (Start 0:${musicStartSec.toString().padStart(2, '0')}) — Change`
+                    : 'Open Music Library & Segment Picker'}
+                </span>
+              </button>
+
               {/* Built-in Studio Tracks */}
               <div className="space-y-1.5">
                 <p className="text-[11px] font-semibold text-zinc-600 dark:text-zinc-400">
-                  Choose a music track
+                  Quick preset tracks
                 </p>
                 <div className="flex flex-wrap gap-1.5">
                   {REEL_MUSIC_PRESETS.map((preset) => {
@@ -659,7 +888,7 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
             </div>
           )}
 
-          {/* Panel 2: Visual Filters */}
+          {/* Panel 2: Visual Filters (Horizontal Filter Selector) */}
           {activeTab === 'filters' && (
             <div className="p-3.5 rounded-2xl bg-zinc-50 dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 space-y-2.5">
               <div className="flex items-center justify-between text-xs">
@@ -668,7 +897,7 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
                   {REEL_FILTERS.find((f) => f.id === filterId)?.name}
                 </span>
               </div>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                 {REEL_FILTERS.map((f) => {
                   const isSelected = f.id === filterId;
                   return (
@@ -676,15 +905,15 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
                       key={f.id}
                       type="button"
                       onClick={() => setFilterId(f.id)}
-                      className={`p-2 rounded-xl border flex flex-col items-center gap-1.5 transition-all cursor-pointer ${
+                      className={`p-2 rounded-xl border flex flex-col items-center gap-1.5 transition-all cursor-pointer shrink-0 min-w-[68px] ${
                         isSelected
-                          ? 'border-red-600 bg-red-600/10'
+                          ? 'border-red-600 bg-red-600/10 ring-1 ring-red-600'
                           : 'border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 hover:border-zinc-400'
                       }`}
                     >
                       <span
                         style={{ background: f.swatchBackground }}
-                        className="w-9 h-9 rounded-lg border border-black/10 dark:border-white/10 block"
+                        className="w-10 h-10 rounded-lg border border-black/10 dark:border-white/10 block"
                       />
                       <span className="text-[11px] font-medium text-zinc-800 dark:text-zinc-200 truncate w-full text-center">
                         {f.name}
@@ -816,20 +1045,57 @@ export const ReelComposer: React.FC<ReelComposerProps> = ({ onPublishReel, onDon
         />
       </div>
 
-      {/* Publish Reel */}
-      <button
-        type="submit"
-        disabled={isUploadingMedia || isMusicUploading || isPublishing || !effectiveMediaPreviewUrl}
-        className="w-full h-11 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-semibold text-sm transition-colors cursor-pointer"
-      >
-        {isPublishing
-          ? 'Publishing Reel...'
-          : isUploadingMedia
-            ? 'Uploading media...'
-            : isMusicUploading
-              ? 'Uploading music...'
-              : 'Publish Reel'}
-      </button>
+      {/* Publish Reel & Discard */}
+      <div className="flex items-center gap-2 pt-1">
+        {onDiscard && (
+          <button
+            type="button"
+            disabled={isPublishing}
+            onClick={onDiscard}
+            className="h-11 px-4 rounded-xl border border-zinc-200 dark:border-zinc-800 hover:bg-zinc-100 dark:hover:bg-zinc-900 text-zinc-700 dark:text-zinc-300 font-semibold text-xs sm:text-sm transition-colors cursor-pointer shrink-0"
+          >
+            Discard
+          </button>
+        )}
+        <button
+          type="submit"
+          disabled={isUploadingMedia || isMusicUploading || isPublishing || !effectiveMediaPreviewUrl}
+          className="flex-1 h-11 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white font-semibold text-xs sm:text-sm transition-colors cursor-pointer"
+        >
+          {isPublishing
+            ? 'Publishing Reel...'
+            : isUploadingMedia
+              ? 'Uploading media...'
+              : isMusicUploading
+                ? 'Uploading music...'
+                : 'Publish Reel'}
+        </button>
+      </div>
+
+      <MusicSelectorModal
+        isOpen={showMusicModal}
+        onClose={() => setShowMusicModal(false)}
+        currentTrack={selectedModalTrack}
+        onSelectTrack={(track) => {
+          setSelectedModalTrack(track);
+          if (track) {
+            setSelectedPresetId(track.id);
+            setAudioLabel(track.audioLabel);
+            setCloudMusicUrl(track.musicUrl || '');
+            setLocalMusicPreviewUrl('');
+            setMusicUrlInput('');
+            setMusicStartSec(track.musicStartSec || 0);
+            setIsMusicPreviewPlaying(true);
+          } else {
+            setSelectedPresetId(null);
+            setCloudMusicUrl('');
+            setLocalMusicPreviewUrl('');
+            setMusicStartSec(0);
+            setIsMusicPreviewPlaying(false);
+            setAudioLabel('Original Audio · Rise');
+          }
+        }}
+      />
     </form>
   );
 };

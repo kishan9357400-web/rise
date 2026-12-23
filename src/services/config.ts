@@ -57,3 +57,11 @@ export function isFirebaseConfigured(): boolean {
       firebaseConfig.projectId !== 'remixed-project-id'
   );
 }
+
+// Android Package Name & OAuth Web Client ID for com.app.rise1795640139343
+export const ANDROID_PACKAGE_NAME = 'com.app.rise1795640139343';
+export const GOOGLE_WEB_CLIENT_ID =
+  firebaseAppletConfig.oAuthClientId ||
+  '543427962944-7f9rkk1aci6oao4uh3v857jf2mumsdfe.apps.googleusercontent.com';
+export const GOOGLE_ANDROID_CLIENT_ID = GOOGLE_WEB_CLIENT_ID;
+

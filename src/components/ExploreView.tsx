@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Bookmark,
+  Eye,
   Film,
   Heart,
   MessageCircle,
@@ -10,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { PostItem, ReelItem, UserProfile } from '../types/rise';
+import { formatCompactNumber, formatViewsLabel } from '../utils/formatters';
 import { Avatar } from './Avatar';
 import { ConfirmDeleteModal } from './ConfirmDeleteModal';
 import { MediaRenderer } from './MediaRenderer';
@@ -80,12 +82,24 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
     );
   }, [currentUser.id, normalizedQuery, users]);
 
+  const userMap = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
+  const viewerIsAdmin = isUserAdmin(currentUser);
+
   const combinedItems = useMemo(() => {
+    const canViewAuthor = (authorId: string) => {
+      if (authorId === currentUser.id || viewerIsAdmin) return true;
+      const author = userMap.get(authorId);
+      if (!author) return true;
+      if (!author.isPrivate) return true;
+      return Boolean(author.isFollowing);
+    };
+
     const postEntries = posts
       .filter((p) => {
+        if (!canViewAuthor(p.authorId)) return false;
         if (filter === 'reels') return false;
         if (!normalizedQuery) return true;
-        const author = users.find((u) => u.id === p.authorId);
+        const author = userMap.get(p.authorId);
         return (
           p.caption.toLowerCase().includes(normalizedQuery) ||
           (p.location && p.location.toLowerCase().includes(normalizedQuery)) ||
@@ -98,9 +112,10 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
 
     const reelEntries = reels
       .filter((r) => {
+        if (!canViewAuthor(r.authorId)) return false;
         if (filter === 'posts') return false;
         if (!normalizedQuery) return true;
-        const author = users.find((u) => u.id === r.authorId);
+        const author = userMap.get(r.authorId);
         return (
           r.caption.toLowerCase().includes(normalizedQuery) ||
           r.audioLabel.toLowerCase().includes(normalizedQuery) ||
@@ -112,7 +127,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
       .map((item) => ({ kind: 'reel' as const, item }));
 
     return [...postEntries, ...reelEntries];
-  }, [filter, normalizedQuery, posts, reels, users]);
+  }, [currentUser.id, filter, normalizedQuery, posts, reels, userMap, viewerIsAdmin]);
 
   const liveSelected = useMemo(() => {
     if (!selected) return null;
@@ -192,9 +207,12 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                       </span>
                       <VerifiedBadge user={creator} size="xs" />
                     </div>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
-                      @{creator.username}
-                      {creator.badge && isUserAdmin(creator) ? ` · ${creator.badge}` : ''}
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400 flex items-center gap-1 truncate">
+                      <span className="truncate">@{creator.username}</span>
+                      <VerifiedBadge user={creator} size="xs" />
+                      {creator.badge && isUserAdmin(creator) ? (
+                        <span className="truncate">· {creator.badge}</span>
+                      ) : null}
                     </p>
                   </div>
                 </button>
@@ -245,7 +263,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                   mediaUrl={entry.item.mediaUrl}
                   mediaType={entry.item.mediaType}
                   visualVariant={entry.item.visualVariant}
-                  cssFilter={entry.kind === 'reel' ? entry.item.cssFilter : undefined}
+                  cssFilter={entry.item.cssFilter}
                   alt={entry.item.caption}
                   className="group-hover:scale-105 transition-transform duration-300"
                 />
@@ -256,13 +274,17 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                   </span>
                 )}
 
-                <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-5 text-white text-sm font-semibold">
-                  <span className="flex items-center gap-1.5 tabular-nums">
-                    <Heart className="w-4 h-4 fill-white" />
-                    {entry.item.likesCount.toLocaleString()}
+                <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3.5 sm:gap-4 text-white text-xs sm:text-sm font-semibold px-2">
+                  <span className="flex items-center gap-1 tabular-nums">
+                    <Eye className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-zinc-300" />
+                    {formatCompactNumber(entry.item.viewsCount || 0)}
                   </span>
-                  <span className="flex items-center gap-1.5 tabular-nums">
-                    <MessageCircle className="w-4 h-4 fill-white" />
+                  <span className="flex items-center gap-1 tabular-nums">
+                    <Heart className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-white" />
+                    {formatCompactNumber(entry.item.likesCount)}
+                  </span>
+                  <span className="flex items-center gap-1 tabular-nums">
+                    <MessageCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4 fill-white" />
                     {entry.item.commentsCount}
                   </span>
                 </div>
@@ -287,7 +309,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 mediaUrl={liveSelected.item.mediaUrl}
                 mediaType={liveSelected.item.mediaType}
                 visualVariant={liveSelected.item.visualVariant}
-                cssFilter={liveSelected.kind === 'reel' ? liveSelected.item.cssFilter : undefined}
+                cssFilter={liveSelected.item.cssFilter}
                 aspectMode={liveSelected.kind === 'reel' ? liveSelected.item.aspectMode : undefined}
                 playbackSpeed={
                   liveSelected.kind === 'reel' ? liveSelected.item.playbackSpeed : undefined
@@ -306,6 +328,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                       username: liveSelected.item.authorUsername || 'creator',
                       avatarUrl: liveSelected.item.authorAvatarUrl,
                       avatarColor: liveSelected.item.authorAvatarColor,
+                      badge: liveSelected.kind === 'post' ? liveSelected.item.authorBadge : undefined,
                       isVerified: liveSelected.item.authorVerified,
                     };
                     return (
@@ -347,6 +370,11 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
                 <p className="text-sm text-zinc-800 dark:text-zinc-200 leading-relaxed">
                   {liveSelected.item.caption}
                 </p>
+
+                <div className="flex items-center gap-1.5 text-xs text-zinc-500 dark:text-zinc-400 font-medium">
+                  <Eye className="w-3.5 h-3.5 text-zinc-400" />
+                  <span>{formatViewsLabel(liveSelected.item.viewsCount || 0)}</span>
+                </div>
               </div>
 
               <div className="pt-4 mt-4 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-between">

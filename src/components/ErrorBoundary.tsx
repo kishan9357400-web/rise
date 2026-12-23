@@ -17,12 +17,17 @@ export class ErrorBoundary extends React.Component<
     this.state = { hasError: false, message: '' };
   }
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    let message = error.message || 'An unexpected error occurred.';
+  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
+    let message =
+      error instanceof Error && error.message
+        ? error.message
+        : typeof error === 'string' && error
+          ? error
+          : 'An unexpected error occurred.';
     let details: string | undefined;
 
     try {
-      const parsed = JSON.parse(error.message) as {
+      const parsed = JSON.parse(message) as {
         error?: string;
         operationType?: string;
         path?: string;
@@ -36,6 +41,10 @@ export class ErrorBoundary extends React.Component<
     }
 
     return { hasError: true, message, details };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    console.error('Rise UI ErrorBoundary caught:', error, info.componentStack);
   }
 
   render() {

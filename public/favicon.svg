@@ -1,0 +1,45 @@
+<svg width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    {/* Instagram-inspired Black to Crimson to Hot Pink & Magenta Gradient */}
+    <linearGradient id="riseFaviconBg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#090003" />
+      <stop offset="25%" stop-color="#1E000B" />
+      <stop offset="55%" stop-color="#BE123C" />
+      <stop offset="85%" stop-color="#E11D48" />
+      <stop offset="100%" stop-color="#FF2E93" />
+    </linearGradient>
+
+    <linearGradient id="riseFrameGlow" x1="12" y1="12" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFA4D4" stop-opacity="0.95" />
+      <stop offset="50%" stop-color="#FF2E93" stop-opacity="0.85" />
+      <stop offset="100%" stop-color="#BE123C" stop-opacity="0.9" />
+    </linearGradient>
+
+    <filter id="riseFaviconGlow" x="4" y="4" width="56" height="56" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="1.5" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+  </defs>
+
+  {/* Squircle base */}
+  <rect width="64" height="64" rx="15" fill="url(#riseFaviconBg)" />
+
+  {/* 3D Glassmorphic Outer Camera Frame (No Inner Circle) */}
+  <rect
+    x="11"
+    y="11"
+    width="42"
+    height="42"
+    rx="12"
+    stroke="url(#riseFrameGlow)"
+    stroke-width="3.2"
+    filter="url(#riseFaviconGlow)"
+  />
+
+  {/* Calligraphic script lowercase letter 'k' */}
+  <path
+    d="M26 18C28 22 28.5 28 26.5 36C25.5 40 24 43 22 45C21.2 45.8 22.5 46.5 23.5 45.8C26 44 29 39.5 31.5 34.5C32.8 32 34 29.5 35.5 27.5C38 24.2 41.5 23.5 42 26C42.4 28 39.5 31.5 35.8 35.2C38.5 39 42 43 45 44C47 44.7 48 43.5 47.5 41.5C47 39.5 44.5 39 42.5 40.5C40 42.4 42.5 46 45 46C48.5 46 50 42 49 38C47.5 32 40 21 34 24C30.5 25.8 28.5 29.5 27.2 33.5C28 26.5 27.5 21 26 18Z"
+    fill="#FFF5F8"
+    filter="url(#riseFaviconGlow)"
+  />
+</svg>

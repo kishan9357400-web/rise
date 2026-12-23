@@ -10,6 +10,8 @@ interface CommentsDrawerProps {
   comments: CommentItem[];
   users?: UserProfile[];
   currentUser: UserProfile;
+  canComment?: boolean;
+  commentDisabledReason?: string;
   onClose: () => void;
   onAddComment: (text: string) => void;
   onToggleLikeComment?: (comment: CommentItem) => void;
@@ -22,6 +24,8 @@ export const CommentsDrawer: React.FC<CommentsDrawerProps> = ({
   comments,
   users = [],
   currentUser,
+  canComment = true,
+  commentDisabledReason,
   onClose,
   onAddComment,
   onToggleLikeComment,
@@ -142,28 +146,36 @@ export const CommentsDrawer: React.FC<CommentsDrawerProps> = ({
           )}
         </div>
 
-        {/* Input Form */}
-        <form
-          onSubmit={handleSubmit}
-          className="px-4 py-3 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 flex items-center gap-2.5"
-        >
-          <Avatar user={currentUser} size="sm" />
-          <input
-            type="text"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder={`Comment as @${currentUser.username}...`}
-            className="flex-1 h-10 px-3.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600"
-          />
-          <button
-            type="submit"
-            disabled={!text.trim()}
-            aria-label="Send comment"
-            className="min-h-[40px] min-w-[40px] px-3.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white font-semibold text-sm flex items-center justify-center transition-colors cursor-pointer"
+        {/* Input Form or Restriction Notice */}
+        {canComment ? (
+          <form
+            onSubmit={handleSubmit}
+            className="px-4 py-3 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 flex items-center gap-2.5"
           >
-            <Send className="w-4 h-4" />
-          </button>
-        </form>
+            <Avatar user={currentUser} size="sm" />
+            <input
+              type="text"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              placeholder={`Comment as @${currentUser.username}...`}
+              className="flex-1 h-10 px-3.5 rounded-xl bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 text-sm text-zinc-950 dark:text-zinc-50 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-red-600"
+            />
+            <button
+              type="submit"
+              disabled={!text.trim()}
+              aria-label="Send comment"
+              className="min-h-[40px] min-w-[40px] px-3.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-40 text-white font-semibold text-sm flex items-center justify-center transition-colors cursor-pointer"
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          </form>
+        ) : (
+          <div className="px-4 py-3.5 border-t border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950/60 text-center">
+            <p className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
+              {commentDisabledReason || 'Comments are restricted by this user.'}
+            </p>
+          </div>
+        )}
       </div>
     </div>
   );

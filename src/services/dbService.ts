@@ -4,6 +4,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getCountFromServer,
   getDoc,
   getDocs,
   increment,
@@ -22,13 +23,16 @@ import {
   CommentItem,
   ConversationItem,
   EditorialVisualVariant,
+  FollowRequestItem,
   MediaType,
   MessageItem,
   NotificationItem,
   PostItem,
+  PrivacyAudience,
   ReelItem,
   StoryItem,
   UserProfile,
+  VerificationTick,
 } from '../types/rise';
 import { OperationType, auth, db, handleFirestoreError } from './firebase';
 
@@ -91,12 +95,19 @@ function omitUndefined<T extends Record<string, unknown>>(obj: T): T {
   return out as T;
 }
 
-export const OWNER_EMAIL = 'kishan9357400@gmail.com';
+export const ADMIN_EMAIL = 'kishan9357400@gmail.com';
+export const OWNER_EMAIL = ADMIN_EMAIL;
 export const ADMIN_UID = '1JwtT5PuQzcKnnK6sW23LrAUSoH3';
 export const KNOWN_OWNER_UIDS = new Set([ADMIN_UID]);
 
+export function isMainAdminEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return email.toLowerCase().trim() === ADMIN_EMAIL;
+}
+
 export function checkIsOwnerAccount(email?: string | null, uid?: string | null): boolean {
-  if (email && email.toLowerCase().trim() === OWNER_EMAIL) return true;
+  const isMainAdmin = isMainAdminEmail(email);
+  if (isMainAdmin) return true;
   if (uid && KNOWN_OWNER_UIDS.has(uid)) return true;
   return false;
 }
@@ -110,6 +121,150 @@ class DbService {
     if (!snap.exists()) return true;
     return Boolean(currentUserId && snap.data()?.uid === currentUserId);
   }
+
+  /**
+   * Live availability check for usernames during registration and profile setup
+   */
+  async checkUsernameAvailability(
+    rawUsername: string,
+    currentUserId?: string
+  ): Promise<{ available: boolean; error?: string; normalized?: string }> {
+    const trimmed = rawUsername.trim().replace(/^@+/, '');
+    if (!trimmed) {
+      return { available: false, error: 'Username cannot be empty.' };
+    }
+    if (trimmed.length < 3) {
+      return { available: false, error: 'Username must be at least 3 characters long.' };
+    }
+    if (trimmed.length > 30) {
+      return { available: false, error: 'Username cannot exceed 30 characters.' };
+    }
+    if (!/^[a-z0-9._]+$/.test(trimmed.toLowerCase())) {
+      return {
+        available: false,
+        error: 'Only lowercase letters, numbers, underscores (_), and dots (.) are allowed.',
+      };
+    }
+    if (trimmed.includes('..')) {
+      return { available: false, error: 'Consecutive dots (..) are not allowed.' };
+    }
+
+    try {
+      const normalized = normalizeAndValidateUsername(trimmed);
+      const snap = await getDoc(doc(db, 'usernames', normalized));
+      if (!snap.exists()) {
+        return { available: true, normalized };
+      }
+      const data = snap.data();
+      if (currentUserId && data?.uid === currentUserId) {
+        return { available: true, normalized };
+      }
+      return { available: false, error: `@${normalized} is already taken. Try another username.` };
+    } catch (err) {
+      return {
+        available: false,
+        error: err instanceof Error ? err.message : 'Invalid username format.',
+      };
+    }
+  }
+
+  /**
+   * Atomically completes a new or incomplete creator profile with chosen username and details
+   */
+  async completeUserProfile(
+    userId: string,
+    payload: {
+      username: string;
+      displayName: string;
+      bio?: string;
+      dateOfBirth?: string;
+      isAgeVerified?: boolean;
+    }
+  ): Promise<UserProfile> {
+    const cleanUsername = normalizeAndValidateUsername(payload.username);
+    const displayName = (payload.displayName || cleanUsername).trim().slice(0, 60);
+    const bio = (payload.bio || 'Visual storyteller on Rise.').trim().slice(0, 300);
+
+    // 1. Verify username availability in Firestore
+    const unameRef = doc(db, 'usernames', cleanUsername);
+    const unameSnap = await getDoc(unameRef);
+    if (unameSnap.exists() && unameSnap.data()?.uid !== userId) {
+      throw new Error(`Username @${cleanUsername} is already taken. Please choose another.`);
+    }
+
+    // 2. Fetch existing user document
+    const userRef = doc(db, 'users', userId);
+    const existingSnap = await getDoc(userRef);
+    const existingData = existingSnap.data() || {};
+    const oldUsername = existingData.username;
+    const email = existingData.email || auth.currentUser?.email || `${userId}@rise.social`;
+
+    const updatePayload: Record<string, unknown> = {
+      username: cleanUsername,
+      displayName,
+      bio,
+      isProfileComplete: true,
+      updatedAt: serverTimestamp(),
+    };
+
+    if (payload.dateOfBirth) {
+      updatePayload.dateOfBirth = payload.dateOfBirth;
+    }
+    if (payload.isAgeVerified !== undefined) {
+      updatePayload.isAgeVerified = Boolean(payload.isAgeVerified);
+      if (payload.isAgeVerified) {
+        updatePayload.ageVerifiedAt = serverTimestamp();
+      }
+    }
+
+    // 3. Write profile updates to Firestore
+    await setDoc(userRef, updatePayload, { merge: true });
+
+    // 4. Reserve unique username mapping
+    await setDoc(
+      unameRef,
+      {
+        username: cleanUsername,
+        uid: userId,
+        email,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    // 5. Clean up previous temporary username mapping if different
+    if (oldUsername && oldUsername !== cleanUsername) {
+      try {
+        const oldRef = doc(db, 'usernames', oldUsername);
+        const oldSnap = await getDoc(oldRef);
+        if (oldSnap.exists() && oldSnap.data()?.uid === userId) {
+          await deleteDoc(oldRef);
+        }
+      } catch (cleanErr) {
+        console.warn('Non-fatal old username cleanup notice:', cleanErr);
+      }
+    }
+
+    // 6. Ensure private info doc exists
+    try {
+      const privateRef = doc(db, 'users', userId, 'private', 'info');
+      await setDoc(
+        privateRef,
+        {
+          uid: userId,
+          email,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    } catch {
+      // non-fatal
+    }
+
+    // 7. Refresh and return updated UserProfile
+    return this.ensureUserProfile(auth.currentUser || ({ uid: userId, email } as User));
+  }
+
 
   async resolveEmailForLogin(identifier: string): Promise<string> {
     const trimmed = identifier.trim();
@@ -163,56 +318,44 @@ class DbService {
       snap = await getDoc(userRef);
     } catch (err) {
       console.warn(`Firestore Error at ${userPath}:`, err);
-      const base = sanitizeUsername(
-        firebaseUser.email?.split('@')[0] ||
-          firebaseUser.displayName ||
-          firebaseUser.uid.slice(0, 8)
-      );
-      const username = overrides?.username ? normalizeAndValidateUsername(overrides.username) : base;
-      const displayName = overrides?.displayName || firebaseUser.displayName || username;
-
-      const isOwnerAccount = checkIsOwnerAccount(email, firebaseUser.uid);
-
-      const fallbackProfile: UserProfile = {
-        id: firebaseUser.uid,
-        username,
-        displayName,
-        email,
-        avatarUrl: firebaseUser.photoURL || undefined,
-        avatarColor: '#DC2626',
-        bio: 'Visual storyteller on Rise.',
-        badge: isOwnerAccount ? 'Admin' : undefined,
-        isVerified: isOwnerAccount,
-        isAdmin: isOwnerAccount,
-        isOwner: isOwnerAccount,
-        role: isOwnerAccount ? 'admin' : 'user',
-        isCreatorBadge: false,
-        blueTick: false,
-        accountType: 'personal',
-        isPrivate: false,
-        notificationsEnabled: true,
-        followersCount: 0,
-        followingCount: 0,
-        postsCount: 0,
-        isOnline: true,
-      };
-
-      try {
-        await setDoc(userRef, {
-          ...fallbackProfile,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }, { merge: true });
-      } catch (writeErr) {
-        console.warn('Fallback profile write warning:', writeErr);
-      }
-
-      return fallbackProfile;
+      throw err;
     }
 
     const isOwnerAccount = checkIsOwnerAccount(email, firebaseUser.uid);
 
-    if (!snap.exists()) {
+    // Step (a) & (b): Check if account exists by uid or email in Firestore
+    let existingDocSnap: any = snap && snap.exists() ? snap : null;
+    let existingData = existingDocSnap ? existingDocSnap.data() : null;
+
+    if (!existingDocSnap && firebaseUser.email) {
+      const rawEmail = firebaseUser.email.trim();
+      try {
+        const q1 = query(collection(db, 'users'), where('email', '==', rawEmail), limit(1));
+        const res1 = await getDocs(q1);
+        if (!res1.empty) {
+          existingDocSnap = res1.docs[0];
+          existingData = existingDocSnap.data();
+          console.info(`[Rise Auth] Found existing account for ${rawEmail} with document ID ${existingDocSnap.id}`);
+        } else {
+          const lower = rawEmail.toLowerCase();
+          if (lower !== rawEmail) {
+            const q2 = query(collection(db, 'users'), where('email', '==', lower), limit(1));
+            const res2 = await getDocs(q2);
+            if (!res2.empty) {
+              existingDocSnap = res2.docs[0];
+              existingData = existingDocSnap.data();
+              console.info(`[Rise Auth] Found existing account for ${lower} with document ID ${existingDocSnap.id}`);
+            }
+          }
+        }
+      } catch (emailQueryErr) {
+        console.warn(`[Rise Auth] Query users by email (${rawEmail}) error:`, emailQueryErr);
+      }
+    }
+
+    if (!existingDocSnap) {
+      const isManualSignup = Boolean(overrides?.username);
+      const isProfileComplete = isOwnerAccount || isManualSignup;
       let username: string;
       if (overrides?.username) {
         try {
@@ -275,13 +418,23 @@ class DbService {
         role: isOwnerAccount ? 'admin' : 'user',
         isCreatorBadge: false,
         blueTick: false,
+        silverTick: false,
         accountType: 'personal',
         isPrivate: false,
+        allowMessagesFrom: 'everyone',
+        allowCommentsFrom: 'everyone',
+        requireFollowApproval: true,
         notificationsEnabled: true,
         followersCount: initialFollowersCount,
         followingCount: 0,
         postsCount: 0,
+        profileVisitsCount: 0,
         isOnline: true,
+        isProfileComplete,
+        dateOfBirth: (overrides as any)?.dateOfBirth,
+        isAgeVerified: Boolean((overrides as any)?.isAgeVerified || isOwnerAccount),
+        ageVerifiedAt: (overrides as any)?.isAgeVerified || isOwnerAccount ? serverTimestamp() : undefined,
+        lastSeen: serverTimestamp(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -370,15 +523,17 @@ class DbService {
         // ignore
       }
 
-      try {
-        await setDoc(doc(db, 'usernames', username), {
-          username,
-          uid: firebaseUser.uid,
-          email,
-          updatedAt: serverTimestamp(),
-        }, { merge: true });
-      } catch {
-        // ignore
+      if (isProfileComplete && username) {
+        try {
+          await setDoc(doc(db, 'usernames', username), {
+            username,
+            uid: firebaseUser.uid,
+            email,
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
+        } catch {
+          // ignore
+        }
       }
 
       return {
@@ -396,51 +551,91 @@ class DbService {
         role: isOwnerAccount ? 'admin' : 'user',
         isCreatorBadge: false,
         blueTick: false,
+        silverTick: false,
+        verificationTick: 'none',
         accountType: 'personal',
         isPrivate: false,
+        allowMessagesFrom: 'everyone',
+        allowCommentsFrom: 'everyone',
+        requireFollowApproval: true,
         notificationsEnabled: true,
         followersCount: initialFollowersCount,
         followingCount: initialFollowingCount,
         postsCount: 0,
+        profileVisitsCount: 0,
         isOnline: true,
+        isProfileComplete,
+        dateOfBirth: (overrides as any)?.dateOfBirth,
+        isAgeVerified: Boolean((overrides as any)?.isAgeVerified || isOwnerAccount),
+        ageVerifiedAt: (overrides as any)?.isAgeVerified || isOwnerAccount ? new Date().toISOString() : undefined,
       };
     }
 
-    const data = snap.data() || {};
-    const existingUsername = sanitizeUsername(String(data.username || firebaseUser.email?.split('@')[0] || 'creator'));
+    const targetUserRef = existingDocSnap.ref;
+    const resolvedUserId = existingDocSnap.id;
+    const data = existingDocSnap.data() || {};
+    const rawExistingUsername = String(data.username || '').trim();
+    const existingUsername = sanitizeUsername(
+      rawExistingUsername && rawExistingUsername !== 'creator'
+        ? rawExistingUsername
+        : (firebaseUser.email?.split('@')[0] || 'creator')
+    );
 
-    try {
-      const privSnap = await getDoc(privateRef);
-      if (!privSnap.exists()) {
-        await setDoc(privateRef, {
-          uid: firebaseUser.uid,
-          email,
-          updatedAt: serverTimestamp(),
-        }, { merge: true });
-      }
-    } catch {
-      // ignore
-    }
+    const hasValidUsername = Boolean(
+      data.username &&
+      !String(data.username).startsWith('user_') &&
+      data.username !== 'creator' &&
+      String(data.username).trim().length >= 2
+    );
+    const hasValidDob = Boolean(
+      (data.dateOfBirth && String(data.dateOfBirth).trim().length >= 4) ||
+      ((data as any).dob && String((data as any).dob).trim().length >= 4)
+    );
 
-    try {
-      const unameRef = doc(db, 'usernames', existingUsername);
-      const unameSnap = await getDoc(unameRef);
-      if (!unameSnap.exists()) {
-        await setDoc(unameRef, {
-          username: existingUsername,
-          uid: firebaseUser.uid,
-          email,
-          updatedAt: serverTimestamp(),
-        }, { merge: true });
+    if (resolvedUserId === firebaseUser.uid) {
+      try {
+        const privSnap = await getDoc(privateRef);
+        if (!privSnap.exists()) {
+          await setDoc(
+            privateRef,
+            {
+              uid: firebaseUser.uid,
+              email,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
+
+      if (hasValidUsername) {
+        try {
+          const unameRef = doc(db, 'usernames', existingUsername);
+          const unameSnap = await getDoc(unameRef);
+          if (!unameSnap.exists()) {
+            await setDoc(
+              unameRef,
+              {
+                username: existingUsername,
+                uid: firebaseUser.uid,
+                email,
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            );
+          }
+        } catch {
+          // ignore
+        }
+      }
     }
 
     if (isOwnerAccount) {
       if (!data.isAdmin || !data.isVerified || data.badge !== 'Admin' || !data.isOwner) {
         try {
-          await updateDoc(userRef, {
+          await updateDoc(targetUserRef, {
             isAdmin: true,
             isVerified: true,
             isOwner: true,
@@ -453,11 +648,11 @@ class DbService {
           // Non-fatal backfill guard
         }
       }
-    } else {
+    } else if (resolvedUserId === firebaseUser.uid) {
       // Normal user: explicitly ensure they do NOT have admin or creator badge in Firestore
       if (data.isAdmin || data.isOwner || data.badge === 'Admin' || data.badge === 'Creator') {
         try {
-          await updateDoc(userRef, {
+          await updateDoc(targetUserRef, {
             isAdmin: false,
             isOwner: false,
             badge: null,
@@ -472,36 +667,95 @@ class DbService {
     }
 
     const resolvedIsAdmin = isOwnerAccount;
-    const resolvedBlueTick = !isOwnerAccount && Boolean(data.blueTick);
+    const resolvedSilverTick = !isOwnerAccount && Boolean(data.silverTick);
+    const resolvedBlueTick = !isOwnerAccount && !resolvedSilverTick && Boolean(data.blueTick);
+    const resolvedVerificationTick: VerificationTick = resolvedSilverTick
+      ? 'silver'
+      : resolvedBlueTick
+        ? 'blue'
+        : 'none';
     const resolvedBadge = isOwnerAccount
       ? 'Admin'
       : (typeof data.badge === 'string' && data.badge !== 'Admin' && data.badge !== 'Creator')
         ? data.badge
         : undefined;
 
+    const resolvedIsProfileComplete = isOwnerAccount || (
+      data.isProfileComplete === true || (hasValidUsername && hasValidDob)
+    );
+
+    // If username and dob exist (or owner) but isProfileComplete was missing, merge { isProfileComplete: true } without overwriting any existing fields
+    if (resolvedIsProfileComplete && data.isProfileComplete !== true) {
+      try {
+        await setDoc(
+          targetUserRef,
+          {
+            isProfileComplete: true,
+            isAgeVerified: true,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } catch (mergeErr) {
+        console.warn('[Rise Auth] Error merging isProfileComplete: true:', mergeErr);
+      }
+    }
+
+    const resolvedDob =
+      typeof data.dateOfBirth === 'string'
+        ? data.dateOfBirth
+        : typeof (data as any).dob === 'string'
+          ? (data as any).dob
+          : undefined;
+
+    const resolvedIsAgeVerified = Boolean(
+      data.isAgeVerified ||
+      isOwnerAccount ||
+      hasValidDob
+    );
+
     return {
-      id: snap.id,
+      id: resolvedUserId,
       username: existingUsername,
       displayName: String(data.displayName || firebaseUser.displayName || 'Rise Creator'),
-      email,
+      email: typeof data.email === 'string' && data.email ? data.email : email,
       avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : firebaseUser.photoURL || undefined,
       avatarColor: typeof data.avatarColor === 'string' ? data.avatarColor : '#DC2626',
       bio: String(data.bio || ''),
       badge: resolvedBadge,
-      isVerified: resolvedIsAdmin || resolvedBlueTick,
+      isVerified: resolvedIsAdmin || resolvedSilverTick || resolvedBlueTick,
       isAdmin: resolvedIsAdmin,
       isOwner: isOwnerAccount,
       role: isOwnerAccount ? 'admin' : 'user',
       isCreatorBadge: false,
       blueTick: resolvedBlueTick,
+      silverTick: resolvedSilverTick,
+      verificationTick: resolvedVerificationTick,
       accountType: data.accountType === 'professional' ? 'professional' : 'personal',
       isPrivate: Boolean(data.isPrivate),
+      allowMessagesFrom:
+        data.allowMessagesFrom === 'followers' || data.allowMessagesFrom === 'nobody'
+          ? data.allowMessagesFrom
+          : 'everyone',
+      allowCommentsFrom:
+        data.allowCommentsFrom === 'followers' || data.allowCommentsFrom === 'nobody'
+          ? data.allowCommentsFrom
+          : 'everyone',
+      requireFollowApproval:
+        data.requireFollowApproval === undefined ? true : Boolean(data.requireFollowApproval),
       notificationsEnabled:
         data.notificationsEnabled === undefined ? true : Boolean(data.notificationsEnabled),
       followersCount: Number(data.followersCount || 0),
       followingCount: Number(data.followingCount || 0),
       postsCount: Number(data.postsCount || 0),
+      profileVisitsCount: Math.max(0, Number(data.profileVisitsCount || 0)),
       isOnline: Boolean(data.isOnline),
+      lastSeen: data.lastSeen,
+      blockedUsers: Array.isArray(data.blockedUsers) ? (data.blockedUsers as string[]) : [],
+      dateOfBirth: resolvedDob,
+      isAgeVerified: resolvedIsAgeVerified,
+      ageVerifiedAt: data.ageVerifiedAt,
+      isProfileComplete: resolvedIsProfileComplete,
     };
   }
 
@@ -509,7 +763,7 @@ class DbService {
     currentUserId: string,
     callback: (users: UserProfile[]) => void
   ): () => void {
-    const q = query(collection(db, 'users'), limit(100));
+    const q = query(collection(db, 'users'), limit(500));
     let seq = 0;
     return onSnapshot(
       q,
@@ -520,14 +774,23 @@ class DbService {
           snapshot.docs.map(async (d) => {
             const data = d.data();
             let isFollowing = false;
+            let hasPendingFollowRequest = false;
+            const targetIsPrivate = Boolean(data.isPrivate);
             if (d.id !== currentUserId && auth.currentUser) {
               try {
                 const followSnap = await getDoc(
                   doc(db, 'users', d.id, 'followers', currentUserId)
                 );
                 isFollowing = followSnap.exists();
+                if (!isFollowing && targetIsPrivate) {
+                  const reqSnap = await getDoc(
+                    doc(db, 'users', d.id, 'followRequests', currentUserId)
+                  );
+                  hasPendingFollowRequest = reqSnap.exists();
+                }
               } catch {
                 isFollowing = false;
+                hasPendingFollowRequest = false;
               }
             }
             const isOwner =
@@ -535,7 +798,13 @@ class DbService {
               Boolean(data.isOwner) ||
               KNOWN_OWNER_UIDS.has(d.id);
 
-            const blueTickFlag = !isOwner && Boolean(data.blueTick);
+            const silverTickFlag = !isOwner && Boolean(data.silverTick);
+            const blueTickFlag = !isOwner && !silverTickFlag && Boolean(data.blueTick);
+            const verificationTick: VerificationTick = silverTickFlag
+              ? 'silver'
+              : blueTickFlag
+                ? 'blue'
+                : 'none';
             const userBadge = isOwner
               ? 'Admin'
               : (typeof data.badge === 'string' && data.badge !== 'Admin' && data.badge !== 'Creator')
@@ -551,21 +820,60 @@ class DbService {
               avatarColor: typeof data.avatarColor === 'string' ? data.avatarColor : '#DC2626',
               bio: String(data.bio || ''),
               badge: userBadge,
-              isVerified: isOwner || blueTickFlag,
+              isVerified: isOwner || silverTickFlag || blueTickFlag,
               isAdmin: isOwner,
               isOwner,
               role: isOwner ? 'admin' : 'user',
               isCreatorBadge: false,
               blueTick: blueTickFlag,
+              silverTick: silverTickFlag,
+              verificationTick,
               accountType: data.accountType === 'professional' ? 'professional' : 'personal',
-              isPrivate: Boolean(data.isPrivate),
+              isPrivate: targetIsPrivate,
+              allowMessagesFrom: (
+                data.allowMessagesFrom === 'followers' || data.allowMessagesFrom === 'nobody'
+                  ? data.allowMessagesFrom
+                  : 'everyone'
+              ) as PrivacyAudience,
+              allowCommentsFrom: (
+                data.allowCommentsFrom === 'followers' || data.allowCommentsFrom === 'nobody'
+                  ? data.allowCommentsFrom
+                  : 'everyone'
+              ) as PrivacyAudience,
+              requireFollowApproval:
+                data.requireFollowApproval === undefined ? true : Boolean(data.requireFollowApproval),
               notificationsEnabled:
                 data.notificationsEnabled === undefined ? true : Boolean(data.notificationsEnabled),
               followersCount: Math.max(0, Number(data.followersCount || 0)),
               followingCount: Math.max(0, Number(data.followingCount || 0)),
               postsCount: Math.max(0, Number(data.postsCount || 0)),
+              profileVisitsCount: Math.max(0, Number(data.profileVisitsCount || 0)),
               isFollowing,
+              hasPendingFollowRequest,
               isOnline: Boolean(data.isOnline),
+              lastSeen: data.lastSeen,
+              blockedUsers: Array.isArray(data.blockedUsers) ? (data.blockedUsers as string[]) : [],
+              dateOfBirth:
+                typeof data.dateOfBirth === 'string'
+                  ? data.dateOfBirth
+                  : typeof (data as any).dob === 'string'
+                    ? (data as any).dob
+                    : undefined,
+              isAgeVerified: Boolean(
+                data.isAgeVerified ||
+                isOwner ||
+                data.dateOfBirth ||
+                (data as any).dob
+              ),
+              ageVerifiedAt: data.ageVerifiedAt,
+              isProfileComplete: Boolean(
+                data.isProfileComplete ||
+                isOwner ||
+                (data.username &&
+                  !String(data.username).startsWith('user_') &&
+                  data.username !== 'creator' &&
+                  (data.dateOfBirth || (data as any).dob))
+              ),
             };
           })
         );
@@ -579,18 +887,24 @@ class DbService {
     );
   }
 
-  async setUserBlueTick(targetUserId: string, enabled: boolean): Promise<void> {
-    const path = `users/${targetUserId}`;
+  async setUserVerificationTick(targetUserId: string, tick: VerificationTick): Promise<void> {
+    const isBlue = tick === 'blue';
+    const isSilver = tick === 'silver';
     try {
       await updateDoc(doc(db, 'users', targetUserId), {
-        blueTick: enabled,
-        isVerified: enabled,
+        blueTick: isBlue,
+        silverTick: isSilver,
+        isVerified: isBlue || isSilver,
         updatedAt: serverTimestamp(),
       });
     } catch (error) {
-      console.warn('updateUserProfile error:', error);
+      console.warn('setUserVerificationTick error:', error);
       throw error;
     }
+  }
+
+  async setUserBlueTick(targetUserId: string, enabled: boolean): Promise<void> {
+    return this.setUserVerificationTick(targetUserId, enabled ? 'blue' : 'none');
   }
 
   async updateUserProfile(
@@ -605,7 +919,13 @@ class DbService {
         | 'avatarUrl'
         | 'accountType'
         | 'isPrivate'
+        | 'allowMessagesFrom'
+        | 'allowCommentsFrom'
+        | 'requireFollowApproval'
         | 'notificationsEnabled'
+        | 'dateOfBirth'
+        | 'isAgeVerified'
+        | 'isProfileComplete'
       >
     > & {
       email?: string;
@@ -654,8 +974,33 @@ class DbService {
       if (patch.isPrivate !== undefined) {
         updatePayload.isPrivate = Boolean(patch.isPrivate);
       }
+      if (patch.allowMessagesFrom !== undefined) {
+        updatePayload.allowMessagesFrom =
+          patch.allowMessagesFrom === 'followers' || patch.allowMessagesFrom === 'nobody'
+            ? patch.allowMessagesFrom
+            : 'everyone';
+      }
+      if (patch.allowCommentsFrom !== undefined) {
+        updatePayload.allowCommentsFrom =
+          patch.allowCommentsFrom === 'followers' || patch.allowCommentsFrom === 'nobody'
+            ? patch.allowCommentsFrom
+            : 'everyone';
+      }
+      if (patch.requireFollowApproval !== undefined) {
+        updatePayload.requireFollowApproval = Boolean(patch.requireFollowApproval);
+      }
       if (patch.notificationsEnabled !== undefined) {
         updatePayload.notificationsEnabled = Boolean(patch.notificationsEnabled);
+      }
+      if (patch.dateOfBirth !== undefined) {
+        updatePayload.dateOfBirth = patch.dateOfBirth;
+      }
+      if (patch.isAgeVerified !== undefined) {
+        updatePayload.isAgeVerified = Boolean(patch.isAgeVerified);
+        updatePayload.ageVerifiedAt = serverTimestamp();
+      }
+      if (patch.isProfileComplete !== undefined) {
+        updatePayload.isProfileComplete = Boolean(patch.isProfileComplete);
       }
 
       if (nextUsername && nextUsername !== currentUsername) {
@@ -706,6 +1051,22 @@ class DbService {
     }
   }
 
+  async verifyUserAge(userId: string, dateOfBirth: string): Promise<void> {
+    if (!userId || !dateOfBirth) return;
+    const path = `users/${userId}`;
+    try {
+      const userRef = doc(db, 'users', userId);
+      await updateDoc(userRef, {
+        dateOfBirth,
+        isAgeVerified: true,
+        ageVerifiedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+  }
+
   async toggleFollow(
     currentUser: UserProfile,
     targetUserId: string,
@@ -717,67 +1078,534 @@ class DbService {
       const followingEdgeRef = doc(db, 'users', currentUser.id, 'following', targetUserId);
       const targetRef = doc(db, 'users', targetUserId);
       const currentRef = doc(db, 'users', currentUser.id);
-      const targetSnap = await getDoc(targetRef);
+
+      const [followerEdgeSnap, followingEdgeSnap, targetSnap, currentSnap] = await Promise.all([
+        getDoc(followerEdgeRef),
+        getDoc(followingEdgeRef),
+        getDoc(targetRef),
+        getDoc(currentRef),
+      ]);
 
       const batch = writeBatch(db);
       if (currentlyFollowing) {
         batch.delete(followerEdgeRef);
         batch.delete(followingEdgeRef);
-        if (targetSnap.exists()) {
-          const currentTargetFollowers = Number(targetSnap.data()?.followersCount || 0);
+        if (followerEdgeSnap.exists() && targetSnap.exists()) {
+          const currentTargetFollowers = Math.max(0, Number(targetSnap.data()?.followersCount || 0));
           batch.update(targetRef, {
-            followersCount: currentTargetFollowers > 0 ? increment(-1) : 0,
+            followersCount: Math.max(0, currentTargetFollowers - 1),
             updatedAt: serverTimestamp(),
           });
         }
-        batch.set(currentRef, {
-          followingCount: currentUser.followingCount > 0 ? increment(-1) : 0,
-          updatedAt: serverTimestamp(),
-        }, { merge: true });
+        if (followingEdgeSnap.exists() && currentSnap.exists()) {
+          const currentFollowing = Math.max(0, Number(currentSnap.data()?.followingCount || 0));
+          batch.update(currentRef, {
+            followingCount: Math.max(0, currentFollowing - 1),
+            updatedAt: serverTimestamp(),
+          });
+        }
       } else {
-        batch.set(followerEdgeRef, {
-          followerId: currentUser.id,
-          targetUserId,
-          createdAt: serverTimestamp(),
-        }, { merge: true });
-        batch.set(followingEdgeRef, {
-          followerId: currentUser.id,
-          targetUserId,
-          createdAt: serverTimestamp(),
-        }, { merge: true });
-        if (targetSnap.exists()) {
-          batch.update(targetRef, {
-            followersCount: increment(1),
-            updatedAt: serverTimestamp(),
-          });
-        }
-        batch.set(currentRef, {
-          followingCount: increment(1),
-          updatedAt: serverTimestamp(),
-        }, { merge: true });
-
-        const notifRef = doc(collection(db, 'notifications'));
-        batch.set(
-          notifRef,
-          omitUndefined({
-            id: notifRef.id,
-            recipientId: targetUserId,
-            actorId: currentUser.id,
-            actorUsername: currentUser.username,
-            actorDisplayName: currentUser.displayName,
-            actorAvatarUrl: currentUser.avatarUrl,
-            actorAvatarColor: currentUser.avatarColor,
-            type: 'follow',
-            targetText: 'started following your profile',
-            read: false,
+        if (!followerEdgeSnap.exists()) {
+          batch.set(followerEdgeRef, {
+            followerId: currentUser.id,
+            targetUserId,
             createdAt: serverTimestamp(),
-          })
-        );
+          });
+          if (targetSnap.exists()) {
+            batch.update(targetRef, {
+              followersCount: increment(1),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          const notifRef = doc(collection(db, 'notifications'));
+          batch.set(
+            notifRef,
+            omitUndefined({
+              id: notifRef.id,
+              recipientId: targetUserId,
+              actorId: currentUser.id,
+              actorUsername: currentUser.username,
+              actorDisplayName: currentUser.displayName,
+              actorAvatarUrl: currentUser.avatarUrl,
+              actorAvatarColor: currentUser.avatarColor,
+              type: 'follow',
+              targetText: 'started following your profile',
+              read: false,
+              createdAt: serverTimestamp(),
+            })
+          );
+        }
+        if (!followingEdgeSnap.exists()) {
+          batch.set(followingEdgeRef, {
+            followerId: currentUser.id,
+            targetUserId,
+            createdAt: serverTimestamp(),
+          });
+          if (currentSnap.exists()) {
+            batch.update(currentRef, {
+              followingCount: increment(1),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
       }
       await batch.commit();
     } catch (error) {
       console.warn('toggleFollow error:', error);
       throw error;
+    }
+  }
+
+  async removeFollower(currentUser: UserProfile, followerUserId: string): Promise<void> {
+    if (!currentUser.id || !followerUserId || currentUser.id === followerUserId) return;
+    try {
+      const followerEdgeRef = doc(db, 'users', currentUser.id, 'followers', followerUserId);
+      const followingEdgeRef = doc(db, 'users', followerUserId, 'following', currentUser.id);
+      const currentRef = doc(db, 'users', currentUser.id);
+      const followerRef = doc(db, 'users', followerUserId);
+
+      const [followerEdgeSnap, followingEdgeSnap, currentSnap, followerSnap] = await Promise.all([
+        getDoc(followerEdgeRef),
+        getDoc(followingEdgeRef),
+        getDoc(currentRef),
+        getDoc(followerRef),
+      ]);
+
+      const batch = writeBatch(db);
+      batch.delete(followerEdgeRef);
+      batch.delete(followingEdgeRef);
+
+      if (followerEdgeSnap.exists() && currentSnap.exists()) {
+        const currentFollowers = Math.max(0, Number(currentSnap.data()?.followersCount || 0));
+        batch.update(currentRef, {
+          followersCount: Math.max(0, currentFollowers - 1),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (followerEdgeSnap.exists() && followingEdgeSnap.exists() && followerSnap.exists()) {
+        const prevFollowing = Math.max(0, Number(followerSnap.data()?.followingCount || 0));
+        batch.update(followerRef, {
+          followingCount: Math.max(0, prevFollowing - 1),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+    } catch (error) {
+      console.warn('removeFollower error:', error);
+      throw error;
+    }
+  }
+
+  async requestFollow(currentUser: UserProfile, targetUserId: string): Promise<void> {
+    if (!currentUser.id || !targetUserId || currentUser.id === targetUserId) return;
+    const reqRef = doc(db, 'users', targetUserId, 'followRequests', currentUser.id);
+    const notifRef = doc(collection(db, 'notifications'));
+    try {
+      const batch = writeBatch(db);
+      batch.set(
+        reqRef,
+        omitUndefined({
+          requesterId: currentUser.id,
+          targetUserId,
+          requesterUsername: currentUser.username.slice(0, 40),
+          requesterDisplayName: currentUser.displayName.slice(0, 60),
+          requesterAvatarUrl:
+            currentUser.avatarUrl && currentUser.avatarUrl.length <= 2048
+              ? currentUser.avatarUrl
+              : undefined,
+          requesterAvatarColor: currentUser.avatarColor || '#DC2626',
+          status: 'pending',
+          createdAt: serverTimestamp(),
+        })
+      );
+      batch.set(
+        notifRef,
+        omitUndefined({
+          id: notifRef.id,
+          recipientId: targetUserId,
+          actorId: currentUser.id,
+          actorUsername: currentUser.username,
+          actorDisplayName: currentUser.displayName,
+          actorAvatarUrl: currentUser.avatarUrl,
+          actorAvatarColor: currentUser.avatarColor,
+          type: 'follow_request',
+          targetText: 'requested to follow your private account',
+          read: false,
+          createdAt: serverTimestamp(),
+        })
+      );
+      await batch.commit();
+    } catch (error) {
+      console.warn('requestFollow error:', error);
+      throw error;
+    }
+  }
+
+  async cancelFollowRequest(currentUserId: string, targetUserId: string): Promise<void> {
+    if (!currentUserId || !targetUserId) return;
+    try {
+      await deleteDoc(doc(db, 'users', targetUserId, 'followRequests', currentUserId));
+    } catch (error) {
+      console.warn('cancelFollowRequest error:', error);
+      throw error;
+    }
+  }
+
+  subscribeFollowRequests(
+    userId: string,
+    callback: (requests: FollowRequestItem[]) => void
+  ): () => void {
+    const q = query(
+      collection(db, 'users', userId, 'followRequests'),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const items: FollowRequestItem[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          return {
+            requesterId: String(data.requesterId || d.id),
+            targetUserId: String(data.targetUserId || userId),
+            requesterUsername: String(data.requesterUsername || 'creator'),
+            requesterDisplayName: String(data.requesterDisplayName || 'Rise Creator'),
+            requesterAvatarUrl:
+              typeof data.requesterAvatarUrl === 'string' ? data.requesterAvatarUrl : undefined,
+            requesterAvatarColor:
+              typeof data.requesterAvatarColor === 'string'
+                ? data.requesterAvatarColor
+                : '#DC2626',
+            status: 'pending',
+            createdAt: formatTimestamp(data.createdAt),
+            createdAtMs: timestampToMs(data.createdAt),
+          };
+        });
+        callback(items);
+      },
+      (error) => {
+        if (auth.currentUser) console.warn('followRequests snapshot error:', error);
+      }
+    );
+  }
+
+  async acceptFollowRequest(currentUser: UserProfile, requesterId: string): Promise<void> {
+    if (!currentUser.id || !requesterId || currentUser.id === requesterId) return;
+    const reqRef = doc(db, 'users', currentUser.id, 'followRequests', requesterId);
+    const followerEdgeRef = doc(db, 'users', currentUser.id, 'followers', requesterId);
+    const followingEdgeRef = doc(db, 'users', requesterId, 'following', currentUser.id);
+    const currentRef = doc(db, 'users', currentUser.id);
+    const requesterRef = doc(db, 'users', requesterId);
+    const notifRef = doc(collection(db, 'notifications'));
+
+    try {
+      const [followerSnap, followingSnap, requesterSnap] = await Promise.all([
+        getDoc(followerEdgeRef),
+        getDoc(followingEdgeRef),
+        getDoc(requesterRef),
+      ]);
+
+      const batch = writeBatch(db);
+      if (!followerSnap.exists()) {
+        batch.set(followerEdgeRef, {
+          followerId: requesterId,
+          targetUserId: currentUser.id,
+          createdAt: serverTimestamp(),
+        });
+        batch.update(currentRef, {
+          followersCount: increment(1),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      if (!followingSnap.exists()) {
+        batch.set(followingEdgeRef, {
+          followerId: requesterId,
+          targetUserId: currentUser.id,
+          createdAt: serverTimestamp(),
+        });
+        if (requesterSnap.exists()) {
+          batch.update(requesterRef, {
+            followingCount: increment(1),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+      batch.delete(reqRef);
+      batch.set(
+        notifRef,
+        omitUndefined({
+          id: notifRef.id,
+          recipientId: requesterId,
+          actorId: currentUser.id,
+          actorUsername: currentUser.username,
+          actorDisplayName: currentUser.displayName,
+          actorAvatarUrl: currentUser.avatarUrl,
+          actorAvatarColor: currentUser.avatarColor,
+          type: 'follow',
+          targetText: 'accepted your follow request',
+          read: false,
+          createdAt: serverTimestamp(),
+        })
+      );
+      await batch.commit();
+    } catch (error) {
+      console.warn('acceptFollowRequest error:', error);
+      throw error;
+    }
+  }
+
+  async declineFollowRequest(currentUserId: string, requesterId: string): Promise<void> {
+    if (!currentUserId || !requesterId) return;
+    try {
+      await deleteDoc(doc(db, 'users', currentUserId, 'followRequests', requesterId));
+    } catch (error) {
+      console.warn('declineFollowRequest error:', error);
+      throw error;
+    }
+  }
+
+  subscribeFollowList(
+    userId: string,
+    listType: 'followers' | 'following',
+    callback: (ids: string[]) => void,
+    onError?: (err: unknown) => void
+  ): () => void {
+    if (!userId) {
+      callback([]);
+      return () => {};
+    }
+    const q = query(collection(db, 'users', userId, listType), limit(1000));
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const ids = new Set<string>();
+        for (const d of snapshot.docs) {
+          const data = d.data();
+          const resolvedId =
+            listType === 'followers'
+              ? String(data.followerId || d.id)
+              : String(data.targetUserId || d.id);
+          if (resolvedId) ids.add(resolvedId);
+        }
+        callback(Array.from(ids));
+      },
+      (err) => {
+        if (auth.currentUser) {
+          console.warn(`subscribeFollowList (${listType}) error:`, err);
+        }
+        onError?.(err);
+      }
+    );
+  }
+
+  async reconcileFollowCounts(
+    userId: string,
+    counts: { followersCount?: number; followingCount?: number }
+  ): Promise<void> {
+    if (!userId || !auth.currentUser) return;
+    const tasks: Promise<void>[] = [];
+    const userRef = doc(db, 'users', userId);
+    if (typeof counts.followersCount === 'number' && Number.isFinite(counts.followersCount)) {
+      tasks.push(
+        updateDoc(userRef, {
+          followersCount: Math.max(0, Math.round(counts.followersCount)),
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined)
+      );
+    }
+    if (typeof counts.followingCount === 'number' && Number.isFinite(counts.followingCount)) {
+      tasks.push(
+        updateDoc(userRef, {
+          followingCount: Math.max(0, Math.round(counts.followingCount)),
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined)
+      );
+    }
+    await Promise.all(tasks);
+  }
+
+  async fetchExactFollowCountsForUsers(
+    userIds: string[]
+  ): Promise<Record<string, { followersCount: number; followingCount: number }>> {
+    const uniqueIds = Array.from(new Set(userIds.filter(Boolean)));
+    const result: Record<string, { followersCount: number; followingCount: number }> = {};
+    if (uniqueIds.length === 0 || !auth.currentUser) return result;
+
+    const chunkSize = 15;
+    for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+      const chunk = uniqueIds.slice(i, i + chunkSize);
+      await Promise.all(
+        chunk.map(async (uid) => {
+          try {
+            const [followersCountSnap, followingCountSnap] = await Promise.all([
+              getCountFromServer(collection(db, 'users', uid, 'followers')),
+              getCountFromServer(collection(db, 'users', uid, 'following')),
+            ]);
+            result[uid] = {
+              followersCount: followersCountSnap.data().count,
+              followingCount: followingCountSnap.data().count,
+            };
+          } catch {
+            // Skip failed individual count without blocking others
+          }
+        })
+      );
+    }
+    return result;
+  }
+
+  async fetchFollowList(
+    userId: string,
+    listType: 'followers' | 'following'
+  ): Promise<string[]> {
+    if (!userId) return [];
+    const ids = new Set<string>();
+    try {
+      const snap = await getDocs(query(collection(db, 'users', userId, listType), limit(1000)));
+      for (const d of snap.docs) {
+        const data = d.data();
+        const resolvedId =
+          listType === 'followers'
+            ? String(data.followerId || d.id)
+            : String(data.targetUserId || d.id);
+        if (resolvedId) ids.add(resolvedId);
+      }
+    } catch (err) {
+      console.warn(`fetchFollowList (${listType}) subcollection warning:`, err);
+    }
+
+    // Fallback: also support optional `followers` / `following` array fields if stored on user doc
+    try {
+      const userSnap = await getDoc(doc(db, 'users', userId));
+      if (userSnap.exists()) {
+        const arr = userSnap.data()?.[listType];
+        if (Array.isArray(arr)) {
+          for (const item of arr) {
+            if (typeof item === 'string' && item.trim()) {
+              ids.add(item.trim());
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore fallback read warning
+    }
+
+    return Array.from(ids);
+  }
+
+  async fetchUsersByIds(userIds: string[], currentUserId?: string): Promise<UserProfile[]> {
+    const uniqueIds = Array.from(new Set(userIds.filter(Boolean)));
+    if (uniqueIds.length === 0) return [];
+    const collected: Array<UserProfile | null> = [];
+    const chunkSize = 50;
+    for (let i = 0; i < uniqueIds.length; i += chunkSize) {
+      const chunk = uniqueIds.slice(i, i + chunkSize);
+      const chunkResults = await Promise.all(
+        chunk.map(async (uid) => {
+          try {
+            const snap = await getDoc(doc(db, 'users', uid));
+            if (!snap.exists()) return null;
+          const data = snap.data();
+          let isFollowing = false;
+          let hasPendingFollowRequest = false;
+          const targetIsPrivate = Boolean(data.isPrivate);
+          if (currentUserId && uid !== currentUserId) {
+            try {
+              const followSnap = await getDoc(doc(db, 'users', uid, 'followers', currentUserId));
+              isFollowing = followSnap.exists();
+              if (!isFollowing && targetIsPrivate) {
+                const reqSnap = await getDoc(doc(db, 'users', uid, 'followRequests', currentUserId));
+                hasPendingFollowRequest = reqSnap.exists();
+              }
+            } catch {
+              isFollowing = false;
+            }
+          }
+          const isOwner =
+            (typeof data.email === 'string' && checkIsOwnerAccount(data.email, snap.id)) ||
+            Boolean(data.isOwner) ||
+            KNOWN_OWNER_UIDS.has(snap.id);
+          const silverTickFlag = !isOwner && Boolean(data.silverTick);
+          const blueTickFlag = !isOwner && !silverTickFlag && Boolean(data.blueTick);
+          const verificationTick: VerificationTick = silverTickFlag
+            ? 'silver'
+            : blueTickFlag
+              ? 'blue'
+              : 'none';
+          const userBadge = isOwner
+            ? 'Admin'
+            : (typeof data.badge === 'string' && data.badge !== 'Admin' && data.badge !== 'Creator')
+              ? data.badge
+              : undefined;
+
+          return {
+            id: snap.id,
+            username: String(data.username || 'creator'),
+            displayName: String(data.displayName || 'Rise Creator'),
+            email: typeof data.email === 'string' ? data.email : '',
+            avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : undefined,
+            avatarColor: typeof data.avatarColor === 'string' ? data.avatarColor : '#DC2626',
+            bio: String(data.bio || ''),
+            badge: userBadge,
+            isVerified: isOwner || silverTickFlag || blueTickFlag,
+            isAdmin: isOwner,
+            isOwner,
+            role: isOwner ? 'admin' : 'user',
+            isCreatorBadge: false,
+            blueTick: blueTickFlag,
+            silverTick: silverTickFlag,
+            verificationTick,
+            accountType: data.accountType === 'professional' ? 'professional' : 'personal',
+            isPrivate: targetIsPrivate,
+            allowMessagesFrom: (
+              data.allowMessagesFrom === 'followers' || data.allowMessagesFrom === 'nobody'
+                ? data.allowMessagesFrom
+                : 'everyone'
+            ) as PrivacyAudience,
+            allowCommentsFrom: (
+              data.allowCommentsFrom === 'followers' || data.allowCommentsFrom === 'nobody'
+                ? data.allowCommentsFrom
+                : 'everyone'
+            ) as PrivacyAudience,
+            requireFollowApproval:
+              data.requireFollowApproval === undefined ? true : Boolean(data.requireFollowApproval),
+            notificationsEnabled:
+              data.notificationsEnabled === undefined ? true : Boolean(data.notificationsEnabled),
+            followersCount: Math.max(0, Number(data.followersCount || 0)),
+            followingCount: Math.max(0, Number(data.followingCount || 0)),
+            postsCount: Math.max(0, Number(data.postsCount || 0)),
+            profileVisitsCount: Math.max(0, Number(data.profileVisitsCount || 0)),
+            isFollowing,
+            hasPendingFollowRequest,
+            isOnline: Boolean(data.isOnline),
+            lastSeen: data.lastSeen,
+            blockedUsers: Array.isArray(data.blockedUsers) ? (data.blockedUsers as string[]) : [],
+            dateOfBirth: typeof data.dateOfBirth === 'string' ? data.dateOfBirth : undefined,
+            isAgeVerified: Boolean(data.isAgeVerified || isOwner),
+            ageVerifiedAt: data.ageVerifiedAt,
+          } as UserProfile;
+        } catch {
+            return null;
+          }
+        })
+      );
+      collected.push(...chunkResults);
+    }
+    return collected.filter((u): u is UserProfile => Boolean(u));
+  }
+
+  async recordProfileVisit(visitorId: string, targetUserId: string): Promise<void> {
+    if (!visitorId || !targetUserId || visitorId === targetUserId || !auth.currentUser) return;
+    try {
+      await updateDoc(doc(db, 'users', targetUserId), {
+        profileVisitsCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Passive visit tracking should not block opening profiles
     }
   }
 
@@ -830,9 +1658,17 @@ class DbService {
               aspectRatio: (data.aspectRatio as PostItem['aspectRatio']) || 'square',
               caption: String(data.caption || ''),
               location: typeof data.location === 'string' ? data.location : undefined,
+              cssFilter: typeof data.cssFilter === 'string' ? data.cssFilter : undefined,
+              audioLabel: typeof data.audioLabel === 'string' ? data.audioLabel : undefined,
+              musicUrl: typeof data.musicUrl === 'string' ? data.musicUrl : undefined,
+              musicStartSec:
+                typeof data.musicStartSec === 'number' ? data.musicStartSec : undefined,
               createdAt: formatTimestamp(data.createdAt),
+              createdAtMs: timestampToMs(data.createdAt),
               likesCount: Math.max(0, Number(data.likesCount || 0)),
               commentsCount: Math.max(0, Number(data.commentsCount || 0)),
+              viewsCount: Math.max(0, Number(data.viewsCount || 0)),
+              sharesCount: Math.max(0, Number(data.sharesCount || 0)),
               isLiked,
               isSaved: false,
               comments: [],
@@ -904,13 +1740,40 @@ class DbService {
   async recordPostView(userId: string, postId: string): Promise<void> {
     if (!userId || !postId || !auth.currentUser) return;
     try {
-      await setDoc(doc(db, 'users', userId, 'viewedPosts', postId), {
+      const historyRef = doc(db, 'users', userId, 'viewedPosts', postId);
+      const uniqueViewRef = doc(db, 'posts', postId, 'views', userId);
+      const viewSnap = await getDoc(uniqueViewRef);
+
+      const batch = writeBatch(db);
+      batch.set(historyRef, {
         userId,
         targetId: postId,
         createdAt: serverTimestamp(),
       });
+      if (!viewSnap.exists()) {
+        batch.set(uniqueViewRef, {
+          userId,
+          targetId: postId,
+          createdAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'posts', postId), {
+          viewsCount: increment(1),
+        });
+      }
+      await batch.commit();
     } catch {
       // Passive view tracking should never interrupt browsing
+    }
+  }
+
+  async recordPostShare(postId: string): Promise<void> {
+    if (!postId || !auth.currentUser) return;
+    try {
+      await updateDoc(doc(db, 'posts', postId), {
+        sharesCount: increment(1),
+      });
+    } catch {
+      // Passive share analytics
     }
   }
 
@@ -936,6 +1799,10 @@ class DbService {
       visualVariant?: EditorialVisualVariant;
       caption: string;
       location?: string;
+      cssFilter?: string;
+      audioLabel?: string;
+      musicUrl?: string;
+      musicStartSec?: number;
     }
   ): Promise<void> {
     const isAuthorOwner = checkIsOwnerAccount(author.email, author.id);
@@ -953,7 +1820,7 @@ class DbService {
             author.avatarUrl && author.avatarUrl.length <= 2048 ? author.avatarUrl : undefined,
           authorAvatarColor: author.avatarColor || '#DC2626',
           authorBadge: isAuthorOwner ? 'Admin' : undefined,
-          authorVerified: isAuthorOwner || Boolean(author.blueTick),
+          authorVerified: isAuthorOwner || Boolean(author.blueTick) || Boolean(author.silverTick),
           authorIsOwner: isAuthorOwner,
           mediaUrl:
             input.mediaUrl && input.mediaUrl.length <= 2048 ? input.mediaUrl : undefined,
@@ -962,8 +1829,14 @@ class DbService {
           aspectRatio: 'square',
           caption: input.caption.trim().slice(0, 2200),
           location: input.location?.trim().slice(0, 120) || undefined,
+          cssFilter: input.cssFilter ? input.cssFilter.slice(0, 240) : undefined,
+          audioLabel: input.audioLabel?.trim().slice(0, 150) || undefined,
+          musicUrl: input.musicUrl && input.musicUrl.length <= 2048 ? input.musicUrl : undefined,
+          musicStartSec: typeof input.musicStartSec === 'number' ? input.musicStartSec : undefined,
           likesCount: 0,
           commentsCount: 0,
+          viewsCount: 0,
+          sharesCount: 0,
           createdAt: serverTimestamp(),
         })
       );
@@ -978,17 +1851,29 @@ class DbService {
     }
   }
 
-  async deletePost(postId: string, authorId: string): Promise<void> {
+  async deletePost(
+    postId: string,
+    authorId: string,
+    currentUserId: string = authorId
+  ): Promise<void> {
     const postRef = doc(db, 'posts', postId);
     const userRef = doc(db, 'users', authorId);
-    const savedRef = doc(db, 'users', authorId, 'savedPosts', postId);
+    const savedRef = doc(db, 'users', currentUserId, 'savedPosts', postId);
     try {
+      const authorSnap = await getDoc(userRef);
       const batch = writeBatch(db);
       batch.delete(postRef);
-      batch.set(userRef, {
-        postsCount: increment(-1),
-        updatedAt: serverTimestamp(),
-      }, { merge: true });
+      if (authorSnap.exists()) {
+        const currentCount = Math.max(0, Math.round(Number(authorSnap.data()?.postsCount || 0)));
+        batch.set(
+          userRef,
+          {
+            postsCount: Math.max(0, currentCount - 1),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
       batch.delete(savedRef);
       await batch.commit();
     } catch (error) {
@@ -1009,8 +1894,12 @@ class DbService {
     try {
       const batch = writeBatch(db);
       if (!willBeLiked) {
+        const postSnap = await getDoc(postRef);
         batch.delete(likeRef);
-        batch.set(postRef, { likesCount: increment(-1) }, { merge: true });
+        if (postSnap.exists()) {
+          const currentLikes = Math.max(0, Math.round(Number(postSnap.data()?.likesCount || 0)));
+          batch.set(postRef, { likesCount: Math.max(0, currentLikes - 1) }, { merge: true });
+        }
       } else {
         batch.set(likeRef, {
           userId: user.id,
@@ -1194,8 +2083,15 @@ class DbService {
     try {
       const batch = writeBatch(db);
       if (!willBeLiked) {
+        const commentSnap = await getDoc(commentRef);
         batch.delete(likeRef);
-        batch.set(commentRef, { likesCount: increment(-1) }, { merge: true });
+        if (commentSnap.exists()) {
+          const currentLikes = Math.max(
+            0,
+            Math.round(Number(commentSnap.data()?.likesCount || 0))
+          );
+          batch.set(commentRef, { likesCount: Math.max(0, currentLikes - 1) }, { merge: true });
+        }
       } else {
         batch.set(likeRef, {
           userId: user.id,
@@ -1273,6 +2169,8 @@ class DbService {
               caption: String(data.caption || ''),
               audioLabel: String(data.audioLabel || 'Original Audio · Rise'),
               musicUrl: typeof data.musicUrl === 'string' ? data.musicUrl : undefined,
+              musicStartSec:
+                typeof data.musicStartSec === 'number' ? data.musicStartSec : undefined,
               musicVolume:
                 typeof data.musicVolume === 'number'
                   ? Math.max(0, Math.min(100, Math.round(data.musicVolume)))
@@ -1292,8 +2190,11 @@ class DbService {
               muteOriginalAudio: Boolean(data.muteOriginalAudio),
               durationSec: Number(data.durationSec || 18),
               createdAt: formatTimestamp(data.createdAt),
+              createdAtMs: timestampToMs(data.createdAt),
               likesCount: Math.max(0, Number(data.likesCount || 0)),
               commentsCount: Math.max(0, Number(data.commentsCount || 0)),
+              viewsCount: Math.max(0, Number(data.viewsCount || 0)),
+              sharesCount: Math.max(0, Number(data.sharesCount || 0)),
               isLiked,
               isSaved: false,
               comments: [],
@@ -1319,6 +2220,7 @@ class DbService {
       caption: string;
       audioLabel: string;
       musicUrl?: string;
+      musicStartSec?: number;
       musicVolume?: number;
       filterName?: string;
       cssFilter?: string;
@@ -1351,7 +2253,7 @@ class DbService {
           authorAvatarUrl:
             author.avatarUrl && author.avatarUrl.length <= 2048 ? author.avatarUrl : undefined,
           authorAvatarColor: author.avatarColor || '#DC2626',
-          authorVerified: isAuthorOwner || Boolean(author.blueTick),
+          authorVerified: isAuthorOwner || Boolean(author.blueTick) || Boolean(author.silverTick),
           authorIsOwner: isAuthorOwner,
           mediaUrl:
             input.mediaUrl && input.mediaUrl.length <= 2048 ? input.mediaUrl : undefined,
@@ -1361,6 +2263,8 @@ class DbService {
           audioLabel: (input.audioLabel.trim() || 'Original Audio · Rise').slice(0, 120),
           musicUrl:
             input.musicUrl && input.musicUrl.length <= 2048 ? input.musicUrl : undefined,
+          musicStartSec:
+            typeof input.musicStartSec === 'number' ? input.musicStartSec : undefined,
           musicVolume: safeMusicVol,
           filterName: input.filterName ? input.filterName.slice(0, 40) : undefined,
           cssFilter: input.cssFilter ? input.cssFilter.slice(0, 240) : undefined,
@@ -1370,12 +2274,47 @@ class DbService {
           durationSec: safeDuration,
           likesCount: 0,
           commentsCount: 0,
+          viewsCount: 0,
+          sharesCount: 0,
           createdAt: serverTimestamp(),
         })
       );
     } catch (error) {
       console.warn('createReel error:', error);
       throw error;
+    }
+  }
+
+  async recordReelView(userId: string, reelId: string): Promise<void> {
+    if (!userId || !reelId || !auth.currentUser) return;
+    try {
+      const uniqueViewRef = doc(db, 'reels', reelId, 'views', userId);
+      const viewSnap = await getDoc(uniqueViewRef);
+      if (!viewSnap.exists()) {
+        const batch = writeBatch(db);
+        batch.set(uniqueViewRef, {
+          userId,
+          targetId: reelId,
+          createdAt: serverTimestamp(),
+        });
+        batch.update(doc(db, 'reels', reelId), {
+          viewsCount: increment(1),
+        });
+        await batch.commit();
+      }
+    } catch {
+      // Passive view tracking should never interrupt reel playback
+    }
+  }
+
+  async recordReelShare(reelId: string): Promise<void> {
+    if (!reelId || !auth.currentUser) return;
+    try {
+      await updateDoc(doc(db, 'reels', reelId), {
+        sharesCount: increment(1),
+      });
+    } catch {
+      // Passive share analytics
     }
   }
 
@@ -1405,8 +2344,12 @@ class DbService {
     try {
       const batch = writeBatch(db);
       if (!willBeLiked) {
+        const reelSnap = await getDoc(reelRef);
         batch.delete(likeRef);
-        batch.set(reelRef, { likesCount: increment(-1) }, { merge: true });
+        if (reelSnap.exists()) {
+          const currentLikes = Math.max(0, Math.round(Number(reelSnap.data()?.likesCount || 0)));
+          batch.set(reelRef, { likesCount: Math.max(0, currentLikes - 1) }, { merge: true });
+        }
       } else {
         batch.set(likeRef, {
           userId: user.id,
@@ -1465,28 +2408,51 @@ class DbService {
     return onSnapshot(
       q,
       (snapshot) => {
-        const stories: StoryItem[] = snapshot.docs.map((d) => {
-          const data = d.data();
-          const isStoryOwner =
-            data.userId === '1JwtT5PuQzcKnnK6sW23LrAUSoH3' ||
-            checkIsOwnerAccount(undefined, String(data.userId));
-          const safeBadge = isStoryOwner ? 'Admin' : undefined;
-          return {
-            id: d.id,
-            userId: String(data.userId),
-            username: String(data.username || 'creator'),
-            displayName: String(data.displayName || 'Creator'),
-            avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : undefined,
-            avatarColor: typeof data.avatarColor === 'string' ? data.avatarColor : '#DC2626',
-            badge: safeBadge,
-            mediaUrl: typeof data.mediaUrl === 'string' ? data.mediaUrl : undefined,
-            mediaType: (data.mediaType as MediaType | undefined) || undefined,
-            visualVariant: data.visualVariant as EditorialVisualVariant | undefined,
-            caption: String(data.caption || ''),
-            createdAt: formatTimestamp(data.createdAt),
-            viewed: false,
-          };
-        });
+        const nowMs = Date.now();
+        const stories: StoryItem[] = snapshot.docs
+          .map((d) => {
+            const data = d.data();
+            const isStoryOwner =
+              data.userId === '1JwtT5PuQzcKnnK6sW23LrAUSoH3' ||
+              checkIsOwnerAccount(undefined, String(data.userId));
+            const safeBadge = isStoryOwner ? 'Admin' : undefined;
+            const rawExpiresAt =
+              typeof data.expiresAtMs === 'number' && Number.isFinite(data.expiresAtMs)
+                ? data.expiresAtMs
+                : undefined;
+            return {
+              id: d.id,
+              userId: String(data.userId),
+              username: String(data.username || 'creator'),
+              displayName: String(data.displayName || 'Creator'),
+              avatarUrl: typeof data.avatarUrl === 'string' ? data.avatarUrl : undefined,
+              avatarColor: typeof data.avatarColor === 'string' ? data.avatarColor : '#DC2626',
+              badge: safeBadge,
+              mediaUrl: typeof data.mediaUrl === 'string' ? data.mediaUrl : undefined,
+              mediaType: (data.mediaType as MediaType | undefined) || undefined,
+              visualVariant: data.visualVariant as EditorialVisualVariant | undefined,
+              cssFilter: typeof data.cssFilter === 'string' ? data.cssFilter : undefined,
+              caption: String(data.caption || ''),
+              isReelStory: Boolean(data.isReelStory),
+              sourceReelId: typeof data.sourceReelId === 'string' ? data.sourceReelId : undefined,
+              duration: typeof data.duration === 'number' ? data.duration : undefined,
+              audioLabel: typeof data.audioLabel === 'string' ? data.audioLabel : undefined,
+              musicUrl: typeof data.musicUrl === 'string' ? data.musicUrl : undefined,
+              musicStartSec:
+                typeof data.musicStartSec === 'number' ? data.musicStartSec : undefined,
+              musicVolume: typeof data.musicVolume === 'number' ? data.musicVolume : undefined,
+              muteOriginalAudio:
+                typeof data.muteOriginalAudio === 'boolean' ? data.muteOriginalAudio : undefined,
+              createdAt: formatTimestamp(data.createdAt),
+              createdAtMs:
+                typeof data.createdAtMs === 'number'
+                  ? data.createdAtMs
+                  : timestampToMs(data.createdAt),
+              expiresAtMs: rawExpiresAt,
+              viewed: false,
+            };
+          })
+          .filter((story) => !story.expiresAtMs || story.expiresAtMs > nowMs);
         callback(stories);
       },
       (error) => {
@@ -1501,11 +2467,27 @@ class DbService {
       mediaUrl?: string;
       mediaType?: MediaType;
       visualVariant?: EditorialVisualVariant;
+      cssFilter?: string;
       caption: string;
+      isReelStory?: boolean;
+      sourceReelId?: string;
+      duration?: number;
+      audioLabel?: string;
+      musicUrl?: string;
+      musicStartSec?: number;
+      musicVolume?: number;
+      muteOriginalAudio?: boolean;
     }
   ): Promise<void> {
     const isAuthorOwner = checkIsOwnerAccount(author.email, author.id);
     const storyRef = doc(collection(db, 'stories'));
+    const nowMs = Date.now();
+    const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+    const safeMusicVol =
+      input.musicVolume !== undefined
+        ? Math.max(0, Math.min(100, Math.round(input.musicVolume)))
+        : undefined;
+
     try {
       await setDoc(
         storyRef,
@@ -1522,7 +2504,23 @@ class DbService {
             input.mediaUrl && input.mediaUrl.length <= 2048 ? input.mediaUrl : undefined,
           mediaType: input.mediaType,
           visualVariant: input.visualVariant,
+          cssFilter: input.cssFilter ? input.cssFilter.slice(0, 240) : undefined,
           caption: input.caption.trim().slice(0, 300),
+          isReelStory: input.isReelStory ? true : undefined,
+          sourceReelId: input.sourceReelId ? input.sourceReelId.slice(0, 128) : undefined,
+          duration:
+            typeof input.duration === 'number' && Number.isFinite(input.duration)
+              ? Math.max(1, Math.min(600, Math.round(input.duration)))
+              : undefined,
+          audioLabel: input.audioLabel?.trim() ? input.audioLabel.trim().slice(0, 120) : undefined,
+          musicUrl:
+            input.musicUrl && input.musicUrl.length <= 2048 ? input.musicUrl : undefined,
+          musicStartSec:
+            typeof input.musicStartSec === 'number' ? input.musicStartSec : undefined,
+          musicVolume: input.musicUrl ? safeMusicVol : undefined,
+          muteOriginalAudio: input.muteOriginalAudio,
+          createdAtMs: nowMs,
+          expiresAtMs: nowMs + TWENTY_FOUR_HOURS_MS,
           createdAt: serverTimestamp(),
         })
       );
@@ -1561,6 +2559,11 @@ class DbService {
               : [];
             const otherId = participants.find((id) => id !== currentUserId) || currentUserId;
             const unreadBy = Array.isArray(data.unreadBy) ? (data.unreadBy as string[]) : [];
+            const rawNicknames = data.chatNicknames;
+            const chatNicknames =
+              rawNicknames && typeof rawNicknames === 'object' && !Array.isArray(rawNicknames)
+                ? (rawNicknames as Record<string, string>)
+                : undefined;
             return {
               id: d.id,
               participantIds: participants,
@@ -1570,6 +2573,8 @@ class DbService {
               updatedAtMs: timestampToMs(data.updatedAt),
               unreadCount: unreadBy.includes(currentUserId) ? 1 : 0,
               unreadBy,
+              chatTheme: typeof data.chatTheme === 'string' ? data.chatTheme : undefined,
+              chatNicknames,
             };
           })
           .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
@@ -1601,8 +2606,16 @@ class DbService {
             senderId: String(data.senderId),
             receiverId: typeof data.receiverId === 'string' ? data.receiverId : undefined,
             text: String(data.text || ''),
+            mediaUrl: typeof data.mediaUrl === 'string' ? data.mediaUrl : undefined,
+            mediaType:
+              data.mediaType === 'video'
+                ? 'video'
+                : data.mediaType === 'image'
+                  ? 'image'
+                  : undefined,
             createdAt: formatTimestamp(data.createdAt),
-            read: true,
+            read: Boolean(data.read),
+            readAt: data.readAt ? formatTimestamp(data.readAt) : undefined,
           };
         });
         callback(items);
@@ -1653,15 +2666,48 @@ class DbService {
     participantIds: string[],
     senderId: string,
     text: string,
-    receiverId?: string
+    receiverId?: string,
+    media?: { mediaUrl?: string; mediaType?: 'image' | 'video' }
   ): Promise<void> {
     const cleanText = text.trim().slice(0, 2000);
-    if (!cleanText || !conversationId || !senderId) return;
+    const cleanMediaUrl = media?.mediaUrl?.trim().slice(0, 2048) || '';
+    const cleanMediaType: 'image' | 'video' | undefined = cleanMediaUrl
+      ? media?.mediaType === 'video'
+        ? 'video'
+        : 'image'
+      : undefined;
+    if ((!cleanText && !cleanMediaUrl) || !conversationId || !senderId) return;
 
     const resolvedReceiverId =
       receiverId || participantIds.find((id) => id !== senderId) || '';
     if (resolvedReceiverId === senderId) {
       throw new Error('Cannot send messages to yourself.');
+    }
+
+    // Block enforcement check before creating message
+    if (resolvedReceiverId) {
+      try {
+        const [senderSnap, receiverSnap] = await Promise.all([
+          getDoc(doc(db, 'users', senderId)),
+          getDoc(doc(db, 'users', resolvedReceiverId)),
+        ]);
+        const senderBlocked = Array.isArray(senderSnap.data()?.blockedUsers)
+          ? (senderSnap.data()?.blockedUsers as string[])
+          : [];
+        const receiverBlocked = Array.isArray(receiverSnap.data()?.blockedUsers)
+          ? (receiverSnap.data()?.blockedUsers as string[])
+          : [];
+        if (senderBlocked.includes(resolvedReceiverId)) {
+          throw new Error('You blocked this user. Unblock them in Chat Settings to send a message.');
+        }
+        if (receiverBlocked.includes(senderId)) {
+          throw new Error('You cannot send messages to this user.');
+        }
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('blocked') || (err instanceof Error && err.message.includes('You cannot send'))) {
+          throw err;
+        }
+      }
     }
 
     const fullParticipants = Array.from(
@@ -1692,6 +2738,9 @@ class DbService {
         }, { merge: true });
       }
 
+      const lastMessagePreview =
+        cleanText || (cleanMediaType === 'video' ? 'Sent a video' : 'Sent a photo');
+
       const batch = writeBatch(db);
       batch.set(
         msgRef,
@@ -1701,13 +2750,16 @@ class DbService {
           senderId,
           receiverId: resolvedReceiverId || undefined,
           text: cleanText,
+          mediaUrl: cleanMediaUrl || undefined,
+          mediaType: cleanMediaType,
+          read: false,
           createdAt: serverTimestamp(),
         })
       );
       batch.set(convRef, {
         id: conversationId,
         participantIds: persistedParticipants,
-        lastMessage: cleanText.slice(0, 1000),
+        lastMessage: lastMessagePreview.slice(0, 1000),
         lastSenderId: senderId,
         unreadBy: recipientIds,
         updatedAt: serverTimestamp(),
@@ -1732,6 +2784,41 @@ class DbService {
       }, { merge: true });
     } catch (error) {
       console.warn('markConversationRead warning:', error);
+    }
+  }
+
+  async markConversationMessagesRead(
+    conversationId: string,
+    currentUserId: string,
+    messages: MessageItem[],
+    unreadBy: string[]
+  ): Promise<void> {
+    const unreadIncoming = messages.filter(
+      (m) => m.senderId !== currentUserId && !m.read && !m.id.startsWith('temp_msg_')
+    );
+    const shouldClearConvUnread = unreadBy.includes(currentUserId);
+    if (unreadIncoming.length === 0 && !shouldClearConvUnread) return;
+    try {
+      const batch = writeBatch(db);
+      for (const msg of unreadIncoming.slice(0, 50)) {
+        batch.update(doc(db, 'conversations', conversationId, 'messages', msg.id), {
+          read: true,
+          readAt: serverTimestamp(),
+        });
+      }
+      if (shouldClearConvUnread) {
+        batch.set(
+          doc(db, 'conversations', conversationId),
+          {
+            unreadBy: unreadBy.filter((id) => id !== currentUserId),
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+      await batch.commit();
+    } catch (error) {
+      console.warn('markConversationMessagesRead warning:', error);
     }
   }
 
@@ -1806,21 +2893,24 @@ class DbService {
         location: string;
       }> = [
         {
-          mediaUrl: '/src/assets/images/post_tokyo_rain_1796567386099.jpg',
+          mediaUrl:
+            'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800" viewBox="0 0 800 800"><rect width="800" height="800" fill="%2309090b"/><circle cx="400" cy="400" r="280" fill="%23dc2626" opacity="0.3"/><text x="400" y="410" fill="%23ffffff" font-family="sans-serif" font-size="32" font-weight="bold" text-anchor="middle">Tokyo Rain</text></svg>',
           aspectRatio: 'landscape',
           caption:
             'Rain turns every intersection into a darkroom mirror. Shot handheld at blue hour as crimson signals bled across the crosswalk.',
           location: 'Shinjuku, Tokyo',
         },
         {
-          mediaUrl: '/src/assets/images/post_alpine_ridge_1796567387408.jpg',
+          mediaUrl:
+            'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800" viewBox="0 0 800 800"><rect width="800" height="800" fill="%2318181b"/><polygon points="400,200 650,600 150,600" fill="%23ef4444" opacity="0.35"/><text x="400" y="450" fill="%23ffffff" font-family="sans-serif" font-size="32" font-weight="bold" text-anchor="middle">Alpine Ridge</text></svg>',
           aspectRatio: 'landscape',
           caption:
             'Started the ridge ascent at 3:30 AM. Worth every step when the first crimson sunray broke above the cloud deck.',
           location: 'Dolomites, Italy',
         },
         {
-          mediaUrl: '/src/assets/images/post_design_studio_1796567386821.jpg',
+          mediaUrl:
+            'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800" viewBox="0 0 800 800"><rect width="800" height="800" fill="%2327272a"/><rect x="200" y="250" width="400" height="300" rx="20" fill="%23dc2626" opacity="0.25"/><text x="400" y="410" fill="%23ffffff" font-family="sans-serif" font-size="32" font-weight="bold" text-anchor="middle">Studio Desk</text></svg>',
           aspectRatio: 'square',
           caption:
             'Clean geometry, raw concrete, and warm morning light across the studio desk.',
@@ -1852,6 +2942,8 @@ class DbService {
             location: p.location,
             likesCount: 0,
             commentsCount: 0,
+            viewsCount: 0,
+            sharesCount: 0,
             createdAt: serverTimestamp(),
           })
         );
@@ -1864,12 +2956,14 @@ class DbService {
         audioLabel: string;
       }> = [
         {
-          mediaUrl: '/src/assets/images/reel_crimson_coupe_1796567386488.jpg',
+          mediaUrl:
+            'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800" viewBox="0 0 800 800"><rect width="800" height="800" fill="%23000000"/><ellipse cx="400" cy="400" rx="300" ry="180" fill="%23dc2626" opacity="0.4"/><text x="400" y="410" fill="%23ffffff" font-family="sans-serif" font-size="32" font-weight="bold" text-anchor="middle">Crimson Coupe</text></svg>',
           caption: 'Midnight tunnel session — matte black chassis under crimson architectural strips.',
           audioLabel: 'Rise Originals · Nocturne Bassline',
         },
         {
-          mediaUrl: '/src/assets/images/reel_specialty_coffee_1796567386336.jpg',
+          mediaUrl:
+            'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800" viewBox="0 0 800 800"><rect width="800" height="800" fill="%2318181b"/><circle cx="400" cy="400" r="220" fill="%23f59e0b" opacity="0.35"/><text x="400" y="410" fill="%23ffffff" font-family="sans-serif" font-size="32" font-weight="bold" text-anchor="middle">Coffee Pour</text></svg>',
           caption: 'Slow-motion rosetta pour into matte stoneware.',
           audioLabel: 'Morning Vinyl Loops',
         },
@@ -1896,6 +2990,8 @@ class DbService {
             durationSec: 18,
             likesCount: 0,
             commentsCount: 0,
+            viewsCount: 0,
+            sharesCount: 0,
             createdAt: serverTimestamp(),
           })
         );
@@ -1912,7 +3008,8 @@ class DbService {
           avatarUrl: author.avatarUrl,
           avatarColor: author.avatarColor || '#DC2626',
           badge: isAuthorOwner ? 'Admin' : undefined,
-          mediaUrl: '/src/assets/images/reel_crimson_coupe_1796567386488.jpg',
+          mediaUrl:
+            'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="800" height="800" viewBox="0 0 800 800"><rect width="800" height="800" fill="%23000000"/><ellipse cx="400" cy="400" rx="300" ry="180" fill="%23dc2626" opacity="0.4"/><text x="400" y="410" fill="%23ffffff" font-family="sans-serif" font-size="32" font-weight="bold" text-anchor="middle">Studio Story</text></svg>',
           caption: 'Live from Rise Studio.',
           createdAt: serverTimestamp(),
         })
@@ -1921,6 +3018,55 @@ class DbService {
       await batch.commit();
     } catch (error) {
       console.warn('seedStarterContent warning:', error);
+    }
+  }
+
+  async updateUserPresence(userId: string, isOnline: boolean): Promise<void> {
+    if (!userId || !auth.currentUser) return;
+    try {
+      await updateDoc(doc(db, 'users', userId), {
+        isOnline,
+        lastSeen: serverTimestamp(),
+      });
+    } catch {
+      // Passive presence update
+    }
+  }
+
+  async setChatThemeAndNicknames(
+    conversationId: string,
+    chatTheme?: string,
+    chatNicknames?: Record<string, string>
+  ): Promise<void> {
+    if (!conversationId || !auth.currentUser) return;
+    try {
+      const payload: Record<string, any> = { updatedAt: serverTimestamp() };
+      if (chatTheme !== undefined) payload.chatTheme = chatTheme;
+      if (chatNicknames !== undefined) payload.chatNicknames = chatNicknames;
+      await setDoc(doc(db, 'conversations', conversationId), payload, { merge: true });
+    } catch (err) {
+      console.warn('setChatThemeAndNicknames error:', err);
+      throw err;
+    }
+  }
+
+  async toggleBlockUser(currentUserId: string, targetUserId: string, block: boolean): Promise<void> {
+    if (!currentUserId || !targetUserId || currentUserId === targetUserId || !auth.currentUser) return;
+    const userRef = doc(db, 'users', currentUserId);
+    try {
+      const snap = await getDoc(userRef);
+      const data = snap.data() || {};
+      const currentBlocked = Array.isArray(data.blockedUsers) ? (data.blockedUsers as string[]) : [];
+      let nextBlocked = [...currentBlocked];
+      if (block) {
+        if (!nextBlocked.includes(targetUserId)) nextBlocked.push(targetUserId);
+      } else {
+        nextBlocked = nextBlocked.filter((id) => id !== targetUserId);
+      }
+      await setDoc(userRef, { blockedUsers: nextBlocked, updatedAt: serverTimestamp() }, { merge: true });
+    } catch (err) {
+      console.warn('toggleBlockUser error:', err);
+      throw err;
     }
   }
 }

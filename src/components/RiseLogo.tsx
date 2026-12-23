@@ -1,64 +1,96 @@
-import React from 'react';
+import React, { useState } from 'react';
 
 interface RiseLogoProps {
   size?: number;
   className?: string;
+  showGlow?: boolean;
 }
 
-export const RiseLogo: React.FC<RiseLogoProps> = ({ size = 36, className = '' }) => {
+export const RiseLogo: React.FC<RiseLogoProps> = ({
+  size = 36,
+  className = '',
+  showGlow = false,
+}) => {
+  const [imgError, setImgError] = useState(false);
+  const iconUrl = '/app-icon.jpg';
+
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 64 64"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      className={`shrink-0 select-none ${className}`}
-      aria-label="Rise K Logo"
+    <div
+      className={`relative inline-flex items-center justify-center shrink-0 ${className}`}
+      style={{ width: size, height: size }}
     >
-      <defs>
-        <linearGradient id="riseCrimsonGrad" x1="8" y1="6" x2="58" y2="58" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#EF4444" />
-          <stop offset="55%" stopColor="#DC2626" />
-          <stop offset="100%" stopColor="#7F1D1D" />
-        </linearGradient>
-        <linearGradient id="riseMatteBlack" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#18181B" />
-          <stop offset="100%" stopColor="#09090B" />
-        </linearGradient>
-      </defs>
+      {showGlow && (
+        <div
+          className="absolute inset-0 rounded-[24%] bg-gradient-to-tr from-pink-600/40 via-red-600/40 to-rose-500/30 blur-xl -z-10 animate-pulse pointer-events-none"
+          aria-hidden="true"
+        />
+      )}
 
-      {/* Outer matte black rounded squircle */}
-      <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#riseMatteBlack)" />
+      {!imgError ? (
+        <img
+          src={iconUrl}
+          alt="Rise 'k' App Icon"
+          className="w-full h-full object-cover rounded-[22%] select-none shadow-md ring-1 ring-white/10"
+          referrerPolicy="no-referrer"
+          onError={() => setImgError(true)}
+        />
+      ) : (
+        <svg
+          width={size}
+          height={size}
+          viewBox="0 0 64 64"
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          className="w-full h-full select-none rounded-[22%]"
+          aria-label="Rise 'k' Logo"
+        >
+          <defs>
+            {/* Instagram-inspired Black to Crimson to Hot Pink & Magenta Gradient */}
+            <linearGradient id="riseFallbackBg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#090003" />
+              <stop offset="25%" stopColor="#1E000B" />
+              <stop offset="55%" stopColor="#BE123C" />
+              <stop offset="85%" stopColor="#E11D48" />
+              <stop offset="100%" stopColor="#FF2E93" />
+            </linearGradient>
 
-      {/* Crimson architectural frame & diagonal accent */}
-      <rect
-        x="4"
-        y="4"
-        width="56"
-        height="56"
-        rx="14"
-        stroke="url(#riseCrimsonGrad)"
-        strokeWidth="2.5"
-      />
-      <path
-        d="M42 6H50C54.4183 6 58 9.58172 58 14V24L42 6Z"
-        fill="url(#riseCrimsonGrad)"
-        fillOpacity="0.9"
-      />
-      <path
-        d="M6 42L22 58H14C9.58172 58 6 54.4183 6 50V42Z"
-        fill="url(#riseCrimsonGrad)"
-        fillOpacity="0.35"
-      />
+            {/* 3D Glassmorphic Outer Camera Frame Gradient */}
+            <linearGradient id="riseOuterFrameGlow" x1="12" y1="12" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#FFA4D4" stopOpacity="0.9" />
+              <stop offset="50%" stopColor="#FF2E93" stopOpacity="0.8" />
+              <stop offset="100%" stopColor="#BE123C" stopOpacity="0.85" />
+            </linearGradient>
 
-      {/* Prominent centered K */}
-      <path
-        d="M20 17H27.2V30.4L39.2 17H47.6L34.4 31.2L48.2 47H39.4L29.1 34.8L27.2 36.8V47H20V17Z"
-        fill="#FFFFFF"
-      />
-      {/* Crimson spark notch on K stem */}
-      <rect x="20" y="17" width="7.2" height="5.5" fill="#EF4444" />
-    </svg>
+            {/* Soft outer glow */}
+            <filter id="riseGlowFilter" x="4" y="4" width="56" height="56" filterUnits="userSpaceOnUse">
+              <feGaussianBlur stdDeviation="1.5" result="blur" />
+              <feComposite in="SourceGraphic" in2="blur" operator="over" />
+            </filter>
+          </defs>
+
+          {/* Deep Black to Crimson Red to Magenta Base */}
+          <rect width="64" height="64" rx="15" fill="url(#riseFallbackBg)" />
+
+          {/* 3D Glassmorphic Rounded Outer Camera Frame with No Inner Circle */}
+          <rect
+            x="11"
+            y="11"
+            width="42"
+            height="42"
+            rx="12"
+            stroke="url(#riseOuterFrameGlow)"
+            strokeWidth="3.2"
+            filter="url(#riseGlowFilter)"
+          />
+
+          {/* Calligraphic script lowercase letter 'k' with swirling loops and swashes */}
+          <path
+            d="M26 18C28 22 28.5 28 26.5 36C25.5 40 24 43 22 45C21.2 45.8 22.5 46.5 23.5 45.8C26 44 29 39.5 31.5 34.5C32.8 32 34 29.5 35.5 27.5C38 24.2 41.5 23.5 42 26C42.4 28 39.5 31.5 35.8 35.2C38.5 39 42 43 45 44C47 44.7 48 43.5 47.5 41.5C47 39.5 44.5 39 42.5 40.5C40 42.4 42.5 46 45 46C48.5 46 50 42 49 38C47.5 32 40 21 34 24C30.5 25.8 28.5 29.5 27.2 33.5C28 26.5 27.5 21 26 18Z"
+            fill="#FFF5F8"
+            filter="url(#riseGlowFilter)"
+          />
+        </svg>
+      )}
+    </div>
   );
 };
